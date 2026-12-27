@@ -331,6 +331,9 @@ class OnnTV(BaseTV):
             remote.send_key_command(str(value))  # e.g. HDMI_1..HDMI_4 / TV
         elif cmd in ONN_KEYS:
             remote.send_key_command(ONN_KEYS[cmd])
+        elif cmd == "close_app":
+            raise TVError("The onn has no close command. On the box: "
+                          "Settings → Apps → the app → Force stop.")
         else:
             raise TVError(f"onn doesn't support '{cmd}'")
         return {"ok": True}
@@ -496,6 +499,9 @@ class SamsungTV(BaseTV):
         if cmd == "app":
             await self._run(lambda: self._launch(str(value)), BUTTONS)
             return {"ok": True}
+        if cmd == "close_app":
+            return {"ok": True, "closed":
+                    await self._run(self._close_app, BUTTONS)}
         if cmd == "text":
             raise TVError("Samsung doesn't accept typed text over this API — "
                           "use the D-pad keyboard on screen.")
@@ -547,6 +553,30 @@ class SamsungTV(BaseTV):
                     name in str(info.get("name", name)).lower():
                 return app_id
         return None
+
+    def _close_app(self) -> str:
+        """The Frame doesn't say which app is open, so ask about each of the
+        well-known ones: the one on screen, or else those still running."""
+        found = []
+        for ids in self.KNOWN_APPS.values():
+            for app_id in ids:
+                try:
+                    info = self._rest().rest_app_status(app_id)
+                except Exception:
+                    continue
+                if isinstance(info, dict) and "code" not in info and \
+                        (info.get("visible") or info.get("running")):
+                    found.append((app_id, info))
+        found = [f for f in found if f[1].get("visible")] or found
+        if not found:
+            raise TVError("Couldn't find an open app. On the Frame this works "
+                          "for Netflix, YouTube, Stremio and Prime Video.")
+        for app_id, _ in found:
+            reply = self._rest().rest_app_close(app_id)
+            if isinstance(reply, dict) and reply.get("code"):
+                raise TVError(f"{self.cfg['name']} couldn't close that app "
+                              f"({reply.get('message') or reply['code']}).")
+        return ", ".join(str(i.get("name", a)) for a, i in found)
 
     def _launch(self, app_id: str) -> None:
         tv = self._tv()
@@ -1000,6 +1030,11 @@ class LGTV(BaseTV):
             await client.fast_forward()
         elif cmd == "app":
             await client.launch_app(str(value))
+        elif cmd == "close_app":
+            app = await client.get_current_app()
+            if not app or re.search(r"\.(home|livetv|hdmi\d+)$", app):
+                raise TVError(f"No app is open on {self.cfg['name']}")
+            await client.close_app(app)
         elif cmd == "input":
             await client.set_input(str(value))
         elif cmd == "text":
@@ -1071,6 +1106,7 @@ class DemoTV(BaseTV):
         elif cmd == "volume_down": s["volume"] = max(0, s["volume"] - 1)
         elif cmd == "mute": s["muted"] = not s["muted"]
         elif cmd == "app": s["app"] = str(value)
+        elif cmd == "close_app": s["app"] = "Home"
         return {"ok": True, "demo": True, "command": cmd}
 
     async def apps(self):
@@ -1825,7 +1861,7 @@ MCP_TOOLS = [
                     "channel_up, channel_down, up, down, left, right, ok, "
                     "back, home, menu, exit, info, guide, source, "
                     "play_pause, play, pause, stop, rewind, fast_forward, "
-                    "captions, app_name (value: Stremio, "
+                    "captions, close_app (not onn), app_name (value: Stremio, "
                     "Netflix, YouTube, Prime Video...), input (value), "
                     "text (value; not Samsung).",
      "inputSchema": {"type": "object",

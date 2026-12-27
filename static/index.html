@@ -350,6 +350,7 @@
     <button data-cmd="info">Info</button>
     <button data-cmd="exit">Exit</button>
     <button data-cmd="stop">Stop</button>
+    <button id="close-app">Close app</button>
   </div>
   <h2>Apps</h2>
   <div class="grid" id="apps"><span class="small">Loading…</span></div>
@@ -443,6 +444,7 @@ function render(){
   $('#special-art').classList.toggle('lit', s.power === 'art');
   $('#special-screen').hidden = t.brand !== 'lg';
   $('#special-menu').hidden = t.brand !== 'onn';
+  $('#close-app').hidden = t.brand === 'onn';  // no such command there
   document.body.classList.toggle('tabbed', samsung);
   const showArt = samsung && tab === 'art';
   $('#remote').hidden = showArt; $('#art-wrap').hidden = !showArt;
@@ -509,7 +511,7 @@ async function send(cmd, value){
   try{
     await api(`/api/tvs/${t.id}/command`,
       {method:'POST', body:JSON.stringify({command:cmd, value})});
-    if (/^(power_|art_|mute|app|input|volume_)/.test(cmd)){
+    if (/^(power_|art_|mute|app|close_app|input|volume_)/.test(cmd)){
       clearTimeout(send.later); send.later = setTimeout(load, 900);
     }
     return true;
@@ -545,6 +547,9 @@ $$('[data-name]').forEach(b => b.onclick = async () => {
   toast(`Opening ${b.dataset.name}…`);
   await send('app_name', b.dataset.name);
 });
+$('#close-app').onclick = async () => {
+  if (await send('close_app')){ closeSheets(); toast('App closed'); }
+};
 $$('[data-sleep]').forEach(b => b.onclick = async () => {
   const minutes = Number(b.dataset.sleep);
   try{

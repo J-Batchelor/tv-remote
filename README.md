@@ -106,6 +106,7 @@ Screen to open it like an app.
 - **onn:** app shortcuts, typed text, CEC power/volume
 - **Sleep timer:** 30, 60 or 90 minutes per TV. It leaves the Frame alone if it
   is showing art. Restarting the bridge cancels it
+- **Close app** (Frame and LG) for one that is stuck. The onn has no such command
 - "All TVs off"
 
 Known limits: Samsung accepts no typed text over this API (on-screen
@@ -151,4 +152,4 @@ POST /api/config                       {"id":"lg","host":"192.168.1.50","mac":"�
 Commands: `power_on power_off power_toggle art_toggle art_on art_off
 screen_off volume_up volume_down mute channel_up channel_down up down left
 right ok back home menu exit info guide source captions play pause stop rewind
-fast_forward digit_0…digit_9 app input text`
+fast_forward digit_0…digit_9 app close_app input text`
