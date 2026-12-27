@@ -83,6 +83,8 @@
   #navrow{display:flex;justify-content:space-between;margin-top:8px}
   #navrow button{width:64px;height:52px;background:none;padding:0;border-radius:18px}
   #navrow button:active{background:#3a3a41}
+  /* a flash once the bridge has passed the press on (iPhones can't vibrate) */
+  button.sent{background:var(--accent)!important;color:#fff!important}
   /* bottom tabs, for the Frame */
   #tabs{display:none;position:fixed;left:0;right:0;bottom:0;z-index:3;background:#000;
     padding:6px 14px calc(env(safe-area-inset-bottom) + 6px);justify-content:center;gap:8px}
@@ -517,11 +519,30 @@ async function send(cmd, value){
     return true;
   }catch(e){ toast(e.message, true); return false; }
 }
+// iPhones sometimes light a button up but never send its click, above all near
+// the bottom edge. So act when the finger lifts, and use the click only if that
+// didn't happen. Scrolling cancels the touch, so it can't press anything.
+function onTap(b, act){
+  let from = null, at = -1e9, flash;
+  const run = async () => {
+    if (!await act()) return;
+    b.classList.add('sent');
+    clearTimeout(flash); flash = setTimeout(() => b.classList.remove('sent'), 280);
+  };
+  b.addEventListener('pointerdown', e => { from = [e.clientX, e.clientY]; });
+  b.addEventListener('pointercancel', () => { from = null; });
+  b.addEventListener('pointerup', e => {
+    const near = from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 24;
+    from = null;
+    if (near){ at = performance.now(); run(); }
+  });
+  b.addEventListener('click', () => { if (performance.now() - at > 700) run(); });
+}
 function bindCmds(){
   $$('[data-cmd]').forEach(b => {
     // Only buttons that repeat act on touch; the rest wait for a real tap,
     // so scrolling a list can't press one.
-    if (!b.hasAttribute('data-repeat')){ b.onclick = () => send(b.dataset.cmd); return; }
+    if (!b.hasAttribute('data-repeat')){ onTap(b, () => send(b.dataset.cmd)); return; }
     let press = null;  // identifies the current hold; null once released
     b.addEventListener('pointerdown', async () => {
       const mine = press = {};
@@ -542,11 +563,11 @@ function bindCmds(){
 $('#digits').innerHTML = [1,2,3,4,5,6,7,8,9,'',0]
   .map(d => d === '' ? '<span></span>' : `<button data-cmd="digit_${d}">${d}</button>`).join('');
 bindCmds();
-$('#power').onclick = () => { const t = cur(); if (t) send(isOn(t) ? 'power_off' : 'power_on'); };
-$$('[data-name]').forEach(b => b.onclick = async () => {
+onTap($('#power'), () => { const t = cur(); return t && send(isOn(t) ? 'power_off' : 'power_on'); });
+$$('[data-name]').forEach(b => onTap(b, async () => {
   toast(`Opening ${b.dataset.name}…`);
-  await send('app_name', b.dataset.name);
-});
+  return send('app_name', b.dataset.name);
+}));
 $('#close-app').onclick = async () => {
   if (await send('close_app')){ closeSheets(); toast('App closed'); }
 };
