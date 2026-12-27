@@ -1,0 +1,12 @@
+services:
+  tv-remote:
+    build: .
+    container_name: tv-remote
+    restart: unless-stopped
+    # Host networking is required: Wake-on-LAN broadcasts and TV discovery
+    # don't cross Docker's NAT. On macOS/Windows Docker, run bridge.py
+    # directly instead (see README).
+    network_mode: host
+    volumes:
+      - ./config.json:/app/config.json
+      - ./data:/app/data

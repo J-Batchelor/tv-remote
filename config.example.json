@@ -1,0 +1,12 @@
+{
+  "port": 8787,
+  "token": "",
+  "tvs": [
+    {"id": "onn", "name": "Master Bedroom TV 2", "room": "Master Bedroom",
+     "brand": "onn", "model": "onn. 4K Streaming Box", "host": "192.168.1.XX", "mac": ""},
+    {"id": "frame", "name": "The Frame 55\"", "room": "",
+     "brand": "samsung", "model": "QN55LS03DAFXZA", "host": "192.168.1.XX", "mac": ""},
+    {"id": "lg", "name": "LG C1 65\"", "room": "",
+     "brand": "lg", "model": "OLED65C1PUB", "host": "192.168.1.XX", "mac": ""}
+  ]
+}

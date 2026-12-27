@@ -1,0 +1,11 @@
+# Pairing keys, settings, tokens and downloaded art: never commit these
+config.json
+data/
+.env
+*.pem
+
+.venv/
+__pycache__/
+.DS_Store
+*.zip
+*.tgz
