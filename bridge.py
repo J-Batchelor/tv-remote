@@ -133,7 +133,8 @@ class BaseTV:
         try:
             st = await asyncio.wait_for(self._status(), 6)
         except Exception as e:  # unreachable is a normal state for a TV
-            st = {"reachable": False, "power": "unknown", "error": str(e)[:160]}
+            st = {"reachable": False, "power": "unknown",
+                  "error": str(e)[:160] or "Didn't answer in time"}
         st.setdefault("paired", self.paired())
         self._status_cache, self._status_at = st, time.time()
         return st
@@ -176,11 +177,11 @@ class BaseTV:
                 return
         raise TVError(f"{self.cfg['name']} didn't turn on")
 
-    async def open_stremio(self, uri: str) -> dict:
+    async def open_stremio(self, uri: str, pick_profile=True) -> dict:
         raise TVError(f"Stremio on {self.cfg['name']} can't be sent a title "
                       "— only the onn can")
 
-    async def open_netflix(self, netflix_id: str) -> dict:
+    async def open_netflix(self, netflix_id: str, pick_profile=True) -> dict:
         raise TVError(f"Netflix on {self.cfg['name']} can't be sent a title "
                       "yet — only the onn and the Frame can")
 
@@ -334,14 +335,38 @@ class OnnTV(BaseTV):
             raise TVError(f"onn doesn't support '{cmd}'")
         return {"ok": True}
 
-    async def open_stremio(self, uri):
-        await self.wake()
-        return await self.command("app", uri)
+    # Seconds until an app that was closed shows its profiles, and then until
+    # it is ready for a title.
+    PROFILE_WAITS = {"com.stremio.one": (8, 5), "com.netflix.ninja": (10, 6)}
 
-    async def open_netflix(self, netflix_id):
+    async def _open_title(self, app: str, link: str, pick_profile) -> dict:
+        """Both apps ask who is watching when they start, and may forget the
+        title by then. So choose the highlighted profile and send it again."""
+        self._title_request = mine = object()  # a newer request takes over
         await self.wake()
-        return await self.command(
-            "app", f"https://www.netflix.com/watch/{netflix_id}")
+        was_open = (await self.status(fresh=True)).get("app") == app
+        await self.command("app", link)
+        if was_open or not pick_profile:
+            return {"ok": True}
+        for wait, cmd in zip(self.PROFILE_WAITS[app],
+                             (("ok",), ("app", link))):
+            await asyncio.sleep(wait)
+            if self._title_request is not mine:
+                raise TVError("Replaced by a newer request")
+            if (await self.status(fresh=True)).get("app") != app:
+                raise TVError("The app didn't open, or was closed")
+            await self.command(*cmd)
+        return {"ok": True, "picked_profile": True}
+
+    async def open_stremio(self, uri, pick_profile=True):
+        return await self._open_title("com.stremio.one", uri, pick_profile)
+
+    async def open_netflix(self, netflix_id, pick_profile=True):
+        # Without source=30 Netflix opens but ignores the title.
+        return await self._open_title(
+            "com.netflix.ninja",
+            f"https://www.netflix.com/title/{netflix_id}?source=30",
+            pick_profile)
 
     async def apps(self):
         return [{"id": url, "name": name} for name, url in ONN_APPS]
@@ -599,7 +624,7 @@ class SamsungTV(BaseTV):
             tv.close()
         return "deep_link"
 
-    async def open_netflix(self, netflix_id):
+    async def open_netflix(self, netflix_id, pick_profile=True):
         await self.wake()
         async with self.lock:
             via = await self._run(lambda: self._netflix_title(netflix_id),
@@ -1059,12 +1084,12 @@ class DemoTV(BaseTV):
     async def pair(self, code=None):
         return {"state": "paired"}
 
-    async def open_stremio(self, uri):
+    async def open_stremio(self, uri, pick_profile=True):
         if self.cfg["brand"] != "onn":
             return await super().open_stremio(uri)
         return await self.command("app", uri)
 
-    async def open_netflix(self, netflix_id):
+    async def open_netflix(self, netflix_id, pick_profile=True):
         if self.cfg["brand"] == "lg":
             return await super().open_netflix(netflix_id)
         return await self.command("app", f"netflix {netflix_id}")
@@ -1834,8 +1859,12 @@ MCP_TOOLS = [
                     "title's stream page on the onn. service=netflix: give "
                     "netflix_id (numeric ID from netflix.com/title/<id>); "
                     "opens that title on the onn or Frame. type=movie|series, "
-                    "season/episode for series. press_ok=true also presses "
-                    "OK after a delay to start playback (Stremio).",
+                    "season/episode for series. On the onn, if the app wasn't "
+                    "open, this takes about 20 s: it chooses the highlighted "
+                    "profile, then sends the title again. pick_profile=false "
+                    "leaves the profile to the viewer. press_ok=true also "
+                    "presses OK at the end to start the top stream "
+                    "(Stremio); not with pick_profile=false.",
      "inputSchema": {"type": "object",
                      "properties": {
                          "tv": {"type": "string",
@@ -1850,6 +1879,7 @@ MCP_TOOLS = [
                                   "enum": ["movie", "series"]},
                          "season": {"type": "integer"},
                          "episode": {"type": "integer"},
+                         "pick_profile": {"type": "boolean"},
                          "press_ok": {"type": "boolean"}},
                      "required": ["tv", "service"]}},
     {"name": "frame_art_rotation",
@@ -1886,6 +1916,7 @@ def tv_named(name) -> BaseTV:
 async def _play_title(args: dict) -> dict:
     tv = tv_named(args.get("tv"))
     service = args.get("service")
+    pick_profile = args.get("pick_profile", True) is not False
     kind = args.get("type") or "movie"
     if kind not in ("movie", "series"):
         raise TVError("type must be movie or series")
@@ -1894,7 +1925,7 @@ async def _play_title(args: dict) -> dict:
         if not re.fullmatch(r"[0-9]{1,12}", nid):
             raise TVError("give netflix_id (the number in "
                           "netflix.com/title/<id>)")
-        result = await tv.open_netflix(nid)
+        result = await tv.open_netflix(nid, pick_profile)
         note = "Sent. The TV doesn't confirm that the title opened"
         if result.get("via") == "deep_link":
             note += "; it may have opened only the Netflix app"
@@ -1921,11 +1952,11 @@ async def _play_title(args: dict) -> dict:
     elif args.get("season"):
         uri += (f"/{imdb_id}:{int(args['season'])}"
                 f":{int(args.get('episode') or 1)}")
-    await tv.open_stremio(uri)
-    if args.get("press_ok"):
+    result = await tv.open_stremio(uri, pick_profile)
+    if args.get("press_ok") and pick_profile:
         await asyncio.sleep(5)  # the list of streams takes a moment
         await tv.command("ok")
-    return {"ok": True, "opened": uri, "imdb_id": imdb_id,
+    return {**result, "opened": uri, "imdb_id": imdb_id,
             "title": found.get("name"), "year": found.get("releaseInfo"),
             "note": "Sent. The TV doesn't confirm that the title opened."}
 

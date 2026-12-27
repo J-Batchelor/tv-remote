@@ -129,7 +129,8 @@ out, the page reloads and shows it again.
 
 `POST /mcp` is an MCP server (streamable HTTP): TV status and commands, Frame
 art, and `play_title`, which opens a film or episode in Stremio on the onn, or
-a Netflix title on the onn or Frame (experimental on the Frame). It has the
+a Netflix title on the onn or Frame (experimental on the Frame). If the app on
+the onn was closed, it picks the highlighted profile on the way. It has the
 same protection as the rest: the login in front of the hostname, and
 `"token"` if set, sent as `Authorization: Bearer …`. Never exempt `/mcp` from
 the login without setting a token.
