@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-command install on Raspberry Pi OS (Bookworm/Trixie, 64-bit).
 # Run from the extracted tv-remote folder:  ./install-pi.sh
-# Add --tailscale to also install Tailscale (remote access + Muse control).
+# Add --tailscale to also install Tailscale (for use away from home).
 set -euo pipefail
 cd "$(dirname "$0")"
 DIR="$(pwd)"
@@ -63,5 +63,5 @@ if [ "${1:-}" = "--tailscale" ]; then
   echo "Now run:  sudo tailscale up"
   echo "Then:     sudo tailscale serve --bg 8787"
   echo "That makes the remote reachable from anywhere on your tailnet"
-  echo "and lets Muse control the TVs through the same API."
+  echo "and lets an assistant control the TVs through the same API."
 fi
