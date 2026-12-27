@@ -305,9 +305,14 @@ class OnnTV(BaseTV):
             return {"reachable": False, "power": "off"}
         remote = await self._connect()
         vol = remote.volume_info or {}
+        level, muted = vol.get("level"), vol.get("muted")
+        if not level or not vol.get("max", 1):
+            # With the TV or a soundbar in charge of the sound, the box says
+            # 0 and "not muted" whatever is true: count that as unknown.
+            level, muted = None, muted or None
         return {"reachable": True,
                 "power": "on" if remote.is_on else "standby",
-                "volume": vol.get("level"), "muted": vol.get("muted"),
+                "volume": level, "muted": muted,
                 "app": remote.current_app or ""}
 
     async def _command(self, cmd, value=None):

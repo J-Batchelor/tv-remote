@@ -57,11 +57,15 @@
   #rockers{display:grid;grid-template-columns:1fr 1fr;gap:var(--gap);margin-bottom:var(--gap)}
   .rocker{background:var(--card);border-radius:var(--radius);padding:10px 12px;display:grid;
     grid-template-columns:1fr 1fr;gap:8px;align-items:center;justify-items:center}
-  .rocker span{font-weight:700;letter-spacing:.06em;color:var(--muted);text-align:center;line-height:1.2}
-  .rocker span small{display:block;font-size:12px;font-weight:500;letter-spacing:0}
+  .rocker>span{font-weight:700;letter-spacing:.06em;color:var(--muted);text-align:center;line-height:1.2}
+  .rocker>span small{display:block;font-size:12px;font-weight:500;letter-spacing:0}
   .round{width:58px;height:58px;border-radius:50%;padding:0;touch-action:none}
   .rocker .round{background:linear-gradient(#2c2c30,#0c0c0e)}
   .rocker .plain{background:none}
+  #mute{background:var(--card2);font-size:11px;font-weight:600;line-height:1.1}
+  #mute svg{display:block;width:22px;height:22px;margin:0 auto 1px}
+  #mute .on{display:none} #mute.lit .on{display:block} #mute.lit .off{display:none}
+  #mute.lit{background:#8c2626}
   .round:active,.rocker .round:active{background:#44444c}
   .round.lit{background:#5a2020}
   /* direction pad */
@@ -170,7 +174,7 @@
     <div class="rocker">
       <span>VOL<small id="vol"></small></span>
       <button class="round" data-cmd="volume_up" data-repeat aria-label="Volume up"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-      <button class="round plain" id="mute" data-cmd="mute" aria-label="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5"/></svg></button>
+      <button class="round" id="mute" data-cmd="mute"><svg class="off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5"/></svg><svg class="on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18.300 6.500a8 8 0 0 1 0 11"/></svg><span id="mute-label">Mute</span></button>
       <button class="round" data-cmd="volume_down" data-repeat aria-label="Volume down"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
     </div>
     <div class="rocker">
@@ -441,6 +445,9 @@ function render(){
     (t.sleep_minutes ? `<span class="small">Off in ${t.sleep_minutes} min</span>` : '');
   $('#vol').textContent = s.muted ? 'Muted' : s.volume ?? '';
   $('#mute').classList.toggle('lit', !!s.muted);
+  // The label says what a tap does. Some TVs don't report whether they are
+  // muted, so there it can only say that it switches.
+  $('#mute-label').innerHTML = s.muted ? 'Unmute' : s.muted === false ? 'Mute' : 'Mute<br>on/off';
   const samsung = t.brand === 'samsung';
   $('#special-art').hidden = !samsung;
   $('#special-art').classList.toggle('lit', s.power === 'art');
