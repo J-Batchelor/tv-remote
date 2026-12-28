@@ -82,6 +82,7 @@ def wake_on_lan(mac: str) -> None:
 # a button press (a Pi 3 has only 8 shared ones).
 BUTTONS = ThreadPoolExecutor(4, "buttons")
 PREVIEWS = ThreadPoolExecutor(4, "previews")
+STATUS = ThreadPoolExecutor(3, "status")
 DOWNLOADS = ThreadPoolExecutor(2, "downloads")
 
 
@@ -427,6 +428,8 @@ class SamsungTV(BaseTV):
         self._thumb_prefetch: list[str] = []
         self._thumb_task: asyncio.Task | None = None
         self._playing = True  # a guess: the Frame doesn't report it
+        self._mode_task: asyncio.Task | None = None
+        self._mode: tuple[float, object] = (0.0, None)  # when asked, answer
 
     @property
     def _token_file(self): return str(DATA / f"{self.id}-token.txt")
@@ -456,7 +459,33 @@ class SamsungTV(BaseTV):
     async def _status(self) -> dict:
         if not await tcp_reachable(self.host, 8002):
             return {"reachable": False, "power": "off"}
-        return await self._run(self._probe)
+        dev = await self._run(self._device, STATUS)
+        power = "on" if dev.get("PowerState", "on") == "on" else "standby"
+        # The art channel can take many seconds, or never answer. That must
+        # not hide that the TV is on, so wait only briefly and never ask twice
+        # at once; a late answer counts for the next minute.
+        if self.paired():
+            if not self._mode_task or self._mode_task.done():
+                self._mode_task = asyncio.create_task(self._ask_mode())
+            await asyncio.wait([self._mode_task], timeout=2)
+            asked, mode = self._mode
+            if mode in (True, "on") and time.time() - asked < 60:
+                power = "art"
+        return {"reachable": True, "power": power, "app": dev.get("name", "")}
+
+    async def _ask_mode(self):
+        try:
+            mode = await self._run(
+                lambda: self._art(lambda a: a.get_artmode()), STATUS)
+        except Exception as e:
+            print(f"{self.id}: no Art Mode answer: {e!r}"[:200], flush=True)
+            mode = None
+        self._mode = (time.time(), mode)
+
+    def _device(self) -> dict:
+        from samsungframetv.rest import SamsungTVRest
+        info = SamsungTVRest(self.host, 8002, 3).rest_device_info() or {}
+        return info.get("device", {})
 
     def _probe(self) -> dict:
         from samsungframetv.rest import SamsungTVRest
