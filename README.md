@@ -241,6 +241,11 @@ channel_down up down left right ok back home menu exit info guide source
 captions play pause play_pause stop rewind fast_forward digit_0…digit_9
 app_name app close_app input text`. Not every TV has them all.
 
+## License
+
+[MIT](LICENSE). The paintings aren't part of the code; they come from the
+museums' open collections.
+
 ## Credits
 
 Art from the open collections of [The Metropolitan Museum of
