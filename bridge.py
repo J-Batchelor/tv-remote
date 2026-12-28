@@ -86,6 +86,20 @@ STATUS = ThreadPoolExecutor(3, "status")
 DOWNLOADS = ThreadPoolExecutor(2, "downloads")
 
 
+def explain(e: Exception) -> str:
+    """An error as text for the phone. The TV libraries put the TV's raw reply
+    in theirs, which is unreadable and can hold the pairing key."""
+    if isinstance(e, TVError):
+        return str(e)[:300]
+    if isinstance(e, asyncio.TimeoutError):
+        return "Didn't answer in time"
+    text = f"{type(e).__name__}: {e}"
+    if "{" in text or "token" in text.lower():
+        print(f"TV error: {type(e).__name__}", flush=True)
+        return f"The TV refused that ({type(e).__name__}). Try again."
+    return text[:200]
+
+
 async def tcp_reachable(host: str, port: int, timeout: float = 1.2) -> bool:
     try:
         _, writer = await asyncio.wait_for(
@@ -135,7 +149,7 @@ class BaseTV:
             st = await asyncio.wait_for(self._status(), 6)
         except Exception as e:  # unreachable is a normal state for a TV
             st = {"reachable": False, "power": "unknown",
-                  "error": str(e)[:160] or "Didn't answer in time"}
+                  "error": explain(e)}
         st.setdefault("paired", self.paired())
         self._status_cache, self._status_at = st, time.time()
         return st
@@ -428,6 +442,8 @@ class SamsungTV(BaseTV):
         self._thumb_prefetch: list[str] = []
         self._thumb_task: asyncio.Task | None = None
         self._playing = True  # a guess: the Frame doesn't report it
+        self._device_info: dict = {}
+        self._device_at = 0.0
         self._mode_task: asyncio.Task | None = None
         self._mode: tuple[float, object] = (0.0, None)  # when asked, answer
 
@@ -444,7 +460,11 @@ class SamsungTV(BaseTV):
                           "tap Pair in Setup.")
 
     def _tv(self, port=8002, timeout=6):
-        from samsungframetv import SamsungTVWS
+        from samsungframetv import SamsungTVWS, connection, event
+        # The TV may announce another connection (often our own) before it
+        # greets this one. The library allows for that on the art channel
+        # only; on the remote channel the button press would fail.
+        connection.IGNORE_EVENTS_AT_STARTUP = event.IGNORE_EVENTS_BEFORE_READY
         # On 2024+ models the SamsungTVWS constructor itself opens the remote
         # channel when there is no token, which pops "Allow" on the TV. Only
         # pair() may do that.
@@ -459,7 +479,14 @@ class SamsungTV(BaseTV):
     async def _status(self) -> dict:
         if not await tcp_reachable(self.host, 8002):
             return {"reachable": False, "power": "off"}
-        dev = await self._run(self._device, STATUS)
+        try:
+            dev = await self._run(self._device, STATUS)
+            self._device_info, self._device_at = dev, time.time()
+        except Exception:
+            # Its port is open, so one missed answer from a busy TV isn't news.
+            if time.time() - self._device_at > 60:
+                raise
+            dev = self._device_info
         power = "on" if dev.get("PowerState", "on") == "on" else "standby"
         # The art channel can take many seconds, or never answer. That must
         # not hide that the TV is on, so wait only briefly and never ask twice
@@ -1343,7 +1370,7 @@ async def handle_command(request):
         return web.json_response(
             {"error": f"{tv.cfg['name']} didn't respond — is it on?"}, status=504)
     except Exception as e:
-        return web.json_response({"error": f"{type(e).__name__}: {e}"[:200]},
+        return web.json_response({"error": explain(e)},
                                  status=502)
     return web.json_response(result)
 
@@ -1354,7 +1381,7 @@ async def handle_apps(request):
     try:
         return web.json_response({"apps": await asyncio.wait_for(tv.apps(), 15)})
     except Exception as e:
-        return web.json_response({"error": str(e)[:200], "apps": []}, status=502)
+        return web.json_response({"error": explain(e), "apps": []}, status=502)
 
 
 async def handle_inputs(request):
@@ -1364,7 +1391,7 @@ async def handle_inputs(request):
         return web.json_response(
             {"inputs": await asyncio.wait_for(tv.inputs(), 15)})
     except Exception as e:
-        return web.json_response({"error": str(e)[:200], "inputs": []}, status=502)
+        return web.json_response({"error": explain(e), "inputs": []}, status=502)
 
 
 async def handle_pair(request):
@@ -1377,7 +1404,7 @@ async def handle_pair(request):
     except TVError as e:
         return web.json_response({"error": str(e)}, status=502)
     except Exception as e:
-        return web.json_response({"error": f"{type(e).__name__}: {e}"[:200]},
+        return web.json_response({"error": explain(e)},
                                  status=502)
     return web.json_response(result)
 
@@ -1407,7 +1434,7 @@ async def handle_art(request):
         return web.json_response(
             await asyncio.wait_for(tv.art_state(), 25))
     except Exception as e:
-        return web.json_response({"error": f"{type(e).__name__}: {e}"[:200]},
+        return web.json_response({"error": explain(e)},
                                  status=502)
 
 
@@ -1438,7 +1465,7 @@ async def handle_art_select(request):
         return web.json_response(await asyncio.wait_for(
             tv.art_select(body["id"]), 25))
     except Exception as e:
-        return web.json_response({"error": str(e)[:200]}, status=502)
+        return web.json_response({"error": explain(e)}, status=502)
 
 
 async def handle_art_upload(request):
@@ -1460,7 +1487,7 @@ async def handle_art_upload(request):
     except TVError as e:
         return web.json_response({"error": str(e)}, status=400)
     except Exception as e:
-        return web.json_response({"error": f"{type(e).__name__}: {e}"[:200]},
+        return web.json_response({"error": explain(e)},
                                  status=502)
 
 
@@ -1480,7 +1507,7 @@ async def handle_art_delete(request):
     try:
         gone = await asyncio.wait_for(tv.art_delete(ids), 40)
     except Exception as e:
-        return web.json_response({"error": f"{type(e).__name__}: {e}"[:200]},
+        return web.json_response({"error": explain(e)},
                                  status=502)
     if tv is rotation_tv():
         # Leave deleted pieces out, or the rotation would bring them back.
@@ -1502,7 +1529,7 @@ async def handle_art_settings(request):
         return web.json_response(await asyncio.wait_for(
             tv.art_settings(body), 25))
     except Exception as e:
-        return web.json_response({"error": str(e)[:200]}, status=502)
+        return web.json_response({"error": explain(e)}, status=502)
 
 
 async def handle_public_art(request):
@@ -1570,7 +1597,7 @@ async def handle_fetch_public(request):
             # Already formatted to 3840x2160, so no TV-side matte.
             result = await tv.art_upload(data, f"{slug}.jpg", matte="none")
     except Exception as e:
-        return web.json_response({"error": f"{type(e).__name__}: {e}"[:200]},
+        return web.json_response({"error": explain(e)},
                                  status=502)
     return web.json_response({**result, "title": resolved["title"],
                               "artist": resolved["artist"]})
@@ -1791,7 +1818,7 @@ async def _rotation_job(manual: bool) -> None:
                 else:
                     await stop_rotation()
             except Exception as e:
-                job["error"] = str(e)[:200] or type(e).__name__
+                job["error"] = explain(e)
             if job["again"] is None:
                 break
             manual, job["again"] = job["again"], None
