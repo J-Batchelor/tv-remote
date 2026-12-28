@@ -220,7 +220,7 @@ ONN_KEYS = {
     **{f"digit_{d}": f"KEYCODE_{d}" for d in range(10)},
 }
 ONN_APPS = [
-    ("Stremio", "com.stremio.one"),
+    ("Stremio", "stremio:///"),  # its app ID doesn't open it reliably
     ("Netflix", "https://www.netflix.com/title"),
     ("YouTube", "https://www.youtube.com"),
     ("YouTube TV", "https://tv.youtube.com"),
