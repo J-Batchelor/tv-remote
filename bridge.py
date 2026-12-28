@@ -3,7 +3,7 @@
 and an LG webOS TV, over their local-network protocols.
 
 Runs on any always-on device on the home LAN (Raspberry Pi, NAS, Mac, PC,
-Docker). Serves the remote UI at / and a small JSON API the UI (or Muse,
+Docker). Serves the remote UI at / and a small JSON API the UI (or an assistant,
 via Tailscale) can call. No cloud accounts, no manufacturer apps.
 
 Protocols:
@@ -44,11 +44,11 @@ DEFAULT_CONFIG = {
     "port": 8787,
     "token": "",  # optional shared secret; UI asks once and remembers it
     "tvs": [
-        {"id": "onn", "name": "Master Bedroom TV 2", "room": "Master Bedroom",
+        {"id": "onn", "name": "Bedroom", "room": "",
          "brand": "onn", "model": "onn. 4K Streaming Box", "host": "", "mac": ""},
-        {"id": "frame", "name": "The Frame 55\"", "room": "", "brand": "samsung",
+        {"id": "frame", "name": "Living Room", "room": "", "brand": "samsung",
          "model": "QN55LS03DAFXZA", "host": "", "mac": ""},
-        {"id": "lg", "name": "LG C1 65\"", "room": "", "brand": "lg",
+        {"id": "lg", "name": "Den", "room": "", "brand": "lg",
          "model": "OLED65C1PUB", "host": "", "mac": ""},
     ],
 }
