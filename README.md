@@ -12,9 +12,11 @@ manufacturer apps or accounts.
 
 - **Everything on one screen:** power, apps, volume, playback, captions and a
   direction pad, for each TV
-- **About 180 free paintings for the Frame,** from the Met and the Cleveland
-  Museum of Art, formatted for its screen and rotated daily or by season
+- **179 free paintings for the Frame,** from the Met and the Cleveland Museum
+  of Art, with a new one each day if you like. 99 of them fill the whole screen
 - **Your own photos and art sets** on the Frame, no Art Store subscription
+- **Scenes:** one tap turns on a TV, opens an app and sets the volume
+- **Activity log:** what was done, when, and by whom
 - **Sleep timers,** typing from your phone, and "All TVs off"
 - **Works with AI assistants** through a built-in MCP connector
 
@@ -30,7 +32,7 @@ Frame. All are in the public domain.
 ## More screens
 
 <p align="center">
-  <img src="docs/more.png" width="900" alt="Three phone screens: the remote for an LG; the menu with sleep timer, channels and apps; and the Frame's Art tab">
+  <img src="docs/more.png" width="900" alt="Three phone screens: the menu with scenes and sleep timer; the activity log; and the Frame's Art tab">
 </p>
 
 <sub>Screenshots are from demo mode, with simulated TVs.</sub>
@@ -70,13 +72,12 @@ git clone https://github.com/J-Batchelor/tv-remote && cd tv-remote
 ./install-pi.sh --tailscale   # same, plus Tailscale for use away from home
 ```
 
-To update an install made with `git clone`, run `./update.sh`. It keeps your
-settings and pairings, and goes back to the previous version if the new one
-doesn't start.
+The installer prints the address to open on your phone
+(`http://<pi-ip>:8787`) and the TVs it found. The remote starts by itself after
+a reboot or power cut.
 
-It prints the phone URL (`http://<pi-ip>:8787`) and the TVs it found.
-Any Pi from a 3B+ up is plenty; it sips power and the service restarts
-itself after reboots or power blips.
+To update later, run `./update.sh`. It keeps your settings and pairings, and
+goes back to the previous version if the new one doesn't start.
 
 Any other always-on box works too:
 
@@ -96,7 +97,8 @@ docker compose up -d
 ## Set up each TV (once, ~2 min each)
 
 1. **Find IPs:** `python3 discover.py` on the same network, or check your
-   router's device list. Give each TV a **DHCP reservation** so its IP never
+   router's device list. If it looks in the wrong place, give it the first
+   three numbers of your network: `python3 discover.py 192.168.1`. Give each TV a **DHCP reservation** so its IP never
    changes — this is the #1 cause of "remote stopped working."
 2. **Enter IP + pair** in the UI's Setup panel with the TV on:
    - **onn box:** tap Pair, type the 6-character code the box shows.
@@ -113,108 +115,131 @@ docker compose up -d
 
 ## What the remote does
 
-Everything you use daily fits on one phone screen: power, four apps (Stremio,
-Netflix, YouTube, Prime Video), volume, playback with captions, and a round direction
-pad. The ⋮ button holds the rest: sleep timer, channel, all apps, and Setup.
-The Frame gets a second tab for art. On an iPhone, use Share → Add to Home
-Screen to open it like an app.
+The main screen has power, four apps (Stremio, Netflix, YouTube, Prime Video),
+volume, playback, captions and a direction pad. The ⋮ button holds the rest.
+On an iPhone, use Share → Add to Home Screen to open it like an app.
 
-- Per-TV status (on / Art Mode / standby / off), volume, current app
-- D-pad with hold-to-repeat, Back/Home/Menu, volume, play/pause
-- **Frame Art Mode panel:** browse all artwork on the TV with thumbnails
-  (defaults to *My photos* — no Art Store subscription needed), tap to
-  display, **upload your own JPG/PNG photos from your phone** with a matte
-  choice (shadowbox, none/full-bleed, modern warm/apricot/black, flexible),
-  art brightness slider, and a slideshow rotation (3 min – daily) over
-  your photos. Off is a true long-press power-off (short press would only
-  enter Art Mode)
-- **Free public-domain art:** about 180 works from the Met and the Cleveland
-  Museum of Art, in ten collections (Impressionists, Japanese prints, Sea &
-  coast…) and four seasons, with Christmas art in December. A switch keeps to
-  paintings that fill the screen, with no mat. The
-  bridge downloads each one, formats it to the Frame's 3840×2160 (full-bleed
-  crop for landscapes, a muted mat for the rest — or force either), caches it on
-  the Pi, and uploads it. `python3 artfetch.py` pre-fetches everything
-- **Your own art sets:** put a zip or folder of pictures in `data/my-art/` and
-  it becomes a collection you can browse and rotate. Zips needn't be unpacked.
-  Big sets go to the Frame 24 at a time
-- **Delete photos** from the Frame's gallery. Deleted collection pieces are
-  left out of the rotation until you tap them again
-- **Art rotation:** follows the seasons or stays with one collection, either a new
-  piece each day or the Frame's own slideshow. Runs in the background, reuses
-  what is already on the Frame, and never interrupts what you're watching.
-  "Next piece" skips ahead
-- **LG:** Screen on/off (audio keeps playing), typed text into search boxes,
-  real installed-app list and input list from the TV
-- **onn:** app shortcuts, typed text, CEC power/volume
+**In the ⋮ menu**
+
+- **Scenes** turn on a TV, open an app, set the volume, and can turn the other
+  TVs off. One can also put art on the Frame
 - **Sleep timer:** 30, 60 or 90 minutes per TV. It leaves the Frame alone if it
   is showing art. Restarting the bridge cancels it
-- **Close app** (Frame and LG) for one that is stuck. The onn has no such command
-- "All TVs off"
+- **All TVs off** also turns off a Frame that is showing art. (The assistants'
+  version leaves it on.)
+- **Activity** lists what your phone, an assistant, the art rotation and the
+  sleep timer did, and when a TV was seen to change. The Frame is checked once
+  a minute for that. Text you type is never recorded. The last 1000 entries
+  stay on the bridge, in `data/activity.json`
+- Channels, all apps, Close app, and Setup
 
-Known limits: Samsung accepts no typed text over this API (on-screen
-keyboard only). App lists for the Frame/LG come from the TV itself, so they
-only load while that TV is on.
+**Art on the Frame**
 
-## Away from home
+- **Paintings** come in ten collections (Impressionists, Japanese prints, Sea &
+  coast…) and four seasons. By default you see only those that fill the
+  screen. Turn off "Only art that fills the screen" for all 179; the rest get a
+  muted mat. This matters most for sets with few wide works: Japanese prints
+  goes from 2 to 12
+- **Rotation** follows the seasons, with Christmas art in December, or stays
+  with one collection: a new piece each day, or the Frame's own slideshow. It
+  never interrupts what you're watching
+- **Your photos:** upload JPG or PNG from your phone, choose a mat, show them as
+  a slideshow, or delete them
+- **Your own art sets:** put a zip or folder of pictures in `data/my-art/` and
+  it becomes a collection. Big sets go to the Frame 24 at a time
 
-Run [Tailscale](https://tailscale.com) on the bridge host and
-`tailscale serve 8787` — the remote then works anywhere on your tailnet.
-Set `"token"` in `config.json` if the
-bridge is reachable beyond your LAN; the UI asks for it once. Never port-
-forward the bridge to the internet: `data/` holds pairing keys that are
-full control of the TVs.
+**What differs per TV**
 
-A Cloudflare Tunnel works too, but only with a Cloudflare Access login in front
-of the whole hostname that allows just your household. When that login runs
-out, the page reloads and shows it again.
+| | Frame | LG | onn |
+|---|---|---|---|
+| Volume number, exact volume | ✓ | ✓ | only up and down |
+| Mute | ✓ | ✓ | switches, state unknown |
+| Typing from your phone | – | ✓ | ✓ |
+| Close app | main apps | ✓ | – |
+| Picture off, sound on | – | ✓ | – |
 
-## Scenes and activity
+App lists for the Frame and LG come from the TV, so they load only while it is
+on.
 
-Both are in the ⋮ menu. A **scene** turns on a TV, opens an app, sets the
-volume, and can turn the other TVs off, in one tap. **Activity** lists what
-your phone, an assistant, the art rotation and the sleep timer did, and when a
-TV was seen to change. The Frame is checked once a minute for that. Text you
-type is never recorded. The last 1000 entries are kept in
-`data/activity.json`, on the bridge only.
+## Security
+
+- **There is no password by default:** anyone on your home network can use the
+  remote. Set `"token"` in `config.json` to require one; the page asks for it
+  once.
+- **Never port-forward the bridge to the internet.** `data/` holds pairing keys
+  that give full control of the TVs. It and `config.json` are kept out of git.
+
+**To use it away from home,** pick one:
+
+- [Tailscale](https://tailscale.com) on the bridge host, then
+  `tailscale serve 8787`. The remote works on all your Tailscale devices.
+- A Cloudflare Tunnel, but only with a Cloudflare Access login in front of the
+  whole hostname that allows just your household. When that login runs out,
+  the page reloads and shows it again.
 
 ## Assistants (MCP)
 
-`POST /mcp` is an MCP server (streamable HTTP): TV status and commands, sleep
-timer, scenes, all TVs off, finding and showing paintings, the art rotation and
-brightness, the activity log, and `play_title`, which opens a film or episode in Stremio on the onn, or
-a Netflix title on the onn or Frame (experimental on the Frame). If the app on
-the onn was closed, it picks the highlighted profile on the way. It has the
-same protection as the rest: the login in front of the hostname, and
-`"token"` if set, sent as `Authorization: Bearer …`. Never exempt `/mcp` from
-the login without setting a token.
+AI assistants that support MCP can connect to `http://<bridge-ip>:8787/mcp`, or
+the same path on your own hostname.
+
+| Ask for | Tools |
+|---|---|
+| "Are any TVs on?" | `tv_status` |
+| "Set the living room to 15" | `tv_command`, `tv_apps` |
+| "Play Home Alone in the bedroom" | `play_title` |
+| "Turn off the bedroom in 45 minutes" | `sleep_timer`, `all_tvs_off` |
+| "Start movie night" | `scenes`, `save_scene` |
+| "Show a snowy Monet" | `find_art`, `show_art`, `frame_art`, `frame_art_select` |
+| "Switch to Christmas art", "Dim the art" | `frame_art_rotation`, `frame_art_brightness` |
+| "What happened last night?" | `activity_log` |
+
+`play_title` opens films and episodes in Stremio on the onn, and Netflix titles
+on the onn or, experimentally, the Frame. If the app was closed on the onn, it
+picks the highlighted profile on the way.
+
+Assistants can't pair TVs, change Setup, or upload or delete art.
+
+`/mcp` has the same protection as the rest: the login in front of your
+hostname, and the token if set, sent as `Authorization: Bearer …`. Never exempt
+it from the login without setting a token.
 
 ## API
 
 ```
-GET  /api/tvs                          status for all three
+GET  /api/tvs                          status of every TV
 POST /api/tvs/{onn|frame|lg}/command   {"command":"volume_up"}
-                                       {"command":"app","value":"<app id>"}
+                                       {"command":"app_name","value":"Netflix"}
+                                       {"command":"volume_set","value":15}
                                        {"command":"text","value":"dune part two"}
-GET  /api/tvs/{id}/apps                installed apps (Frame/LG live from TV)
+POST /api/tvs/{id}/sleep               {"minutes":30}  (0 cancels)
+GET  /api/tvs/{id}/apps
 GET  /api/tvs/{id}/inputs
-GET  /api/activity                     what happened, newest first
-GET  /api/scenes
-POST /api/scenes/{save|run|delete}     {"name":"Movie night"}
 POST /api/tvs/{id}/pair                {"code":"ABC123"}  (code only for onn)
 POST /api/config                       {"id":"lg","host":"192.168.1.50","mac":"…"}
+
+GET  /api/scenes
+POST /api/scenes/save                  {"name":"Movie night","tv":"lg","app":"Netflix",
+                                        "volume":12,"others_off":true}
+POST /api/scenes/{run|delete}          {"name":"Movie night"}
+GET  /api/activity                     newest first
+
+GET  /api/art/public                   the paintings and collections
+GET  /api/art/rotation
+POST /api/art/rotation                 {"enabled":true,"cadence":"daily","override":"sea"}
+GET  /api/tvs/frame/art                what is on the Frame
+POST /api/tvs/frame/art/fetch-public   {"slug":"great-wave"}  (shows a painting)
+POST /api/tvs/frame/art/select         {"id":"MY_F0001"}
+POST /api/tvs/frame/art/settings       {"brightness":5}
+POST /api/tvs/frame/art/rotate-now     {}  (next piece)
+POST /api/tvs/frame/art/upload         a form with "photo" and "matte"
+POST /api/tvs/frame/art/delete         {"ids":["MY_F0001"]}
 ```
 
 Commands: `power_on power_off power_toggle art_toggle art_on art_off
-screen_off volume_up volume_down mute channel_up channel_down up down left
-right ok back home menu exit info guide source captions play pause stop rewind
-fast_forward digit_0…digit_9 app close_app input text`
-
-## Security
-
-By default anyone on your home network can use the remote. Set `"token"` in
-`config.json` to require a password. `config.json` and `data/` hold addresses
-and pairing keys, and are kept out of git.
+screen_off volume_up volume_down volume_set mute mute_on mute_off channel_up
+channel_down up down left right ok back home menu exit info guide source
+captions play pause play_pause stop rewind fast_forward digit_0…digit_9
+app_name app close_app input text`. Not every TV has them all.
 
 ## Credits
 
