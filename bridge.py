@@ -479,6 +479,7 @@ class SamsungTV(BaseTV):
     async def _status(self) -> dict:
         if not await tcp_reachable(self.host, 8002):
             return {"reachable": False, "power": "off"}
+        sound = asyncio.create_task(self._sound())
         try:
             dev = await self._run(self._device, STATUS)
             self._device_info, self._device_at = dev, time.time()
@@ -498,7 +499,40 @@ class SamsungTV(BaseTV):
             asked, mode = self._mode
             if mode in (True, "on") and time.time() - asked < 60:
                 power = "art"
-        return {"reachable": True, "power": power, "app": dev.get("name", "")}
+        await asyncio.wait([sound], timeout=1)
+        volume, muted = sound.result() if sound.done() else (None, None)
+        return {"reachable": True, "power": power, "app": dev.get("name", ""),
+                "volume": volume, "muted": muted}
+
+    VOLUME_PORT = 9197
+
+    async def _sound(self) -> tuple:
+        """(volume, muted), or (None, None) if the TV doesn't say. The remote
+        channel has neither, but the TV's media (UPnP) service does."""
+        import urllib.request
+        service = "urn:schemas-upnp-org:service:RenderingControl:1"
+
+        def ask(what):
+            body = (
+                '<?xml version="1.0"?><s:Envelope xmlns:s='
+                '"http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle='
+                '"http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+                f'<u:Get{what} xmlns:u="{service}"><InstanceID>0</InstanceID>'
+                f'<Channel>Master</Channel></u:Get{what}></s:Body>'
+                '</s:Envelope>')
+            req = urllib.request.Request(
+                f"http://{self.host}:{self.VOLUME_PORT}"
+                "/upnp/control/RenderingControl1", body.encode(),
+                {"Content-Type": "text/xml; charset=utf-8",
+                 "SOAPAction": f'"{service}#Get{what}"'})
+            with urllib.request.urlopen(req, timeout=1.5) as reply:
+                text = reply.read(20000).decode(errors="ignore")
+            return int(re.search(rf"<Current{what}>(\d+)<", text)[1])
+        try:
+            return await self._run(
+                lambda: (ask("Volume"), bool(ask("Mute"))), STATUS)
+        except Exception:
+            return None, None
 
     async def _ask_mode(self):
         try:
