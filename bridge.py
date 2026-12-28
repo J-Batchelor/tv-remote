@@ -110,6 +110,28 @@ async def tcp_reachable(host: str, port: int, timeout: float = 1.2) -> bool:
         return False
 
 
+from activity import ActivityLog  # noqa: E402
+
+ACTIVITY = ActivityLog(DATA / "activity.json")
+_last_seen: dict[str, str] = {}  # tv id -> "on", "art" or "off"
+
+
+def note_state(tv, status: dict) -> None:
+    """Log when a TV is seen to change by itself or because of us."""
+    now = {"on": "on", "art": "art", "off": "off",
+           "standby": "off"}.get(status.get("power"))
+    before = _last_seen.get(tv.id)
+    if now is None or now == before:
+        return
+    if now == "on" and before == "art" and not status.get("art_known", True):
+        return  # the Frame just didn't say whether it's still showing art
+    _last_seen[tv.id] = now
+    if before is not None:
+        ACTIVITY.add("TV", tv.cfg.get("name", tv.id), {
+            "on": "left Art Mode" if before == "art" else "is on",
+            "art": "is showing art", "off": "is off"}[now])
+
+
 class TVError(Exception):
     pass
 
@@ -151,6 +173,7 @@ class BaseTV:
             st = {"reachable": False, "power": "unknown",
                   "error": explain(e)}
         st.setdefault("paired", self.paired())
+        note_state(self, st)
         self._status_cache, self._status_at = st, time.time()
         return st
 
@@ -174,6 +197,13 @@ class BaseTV:
                 raise TVError(f"{value} isn't installed on {self.cfg['name']} "
                               "— install it from the TV's app store first.")
             cmd, value = "app", match["id"]
+        if cmd == "volume_set":
+            try:
+                value = int(str(value))
+            except ValueError:
+                value = -1
+            if not 0 <= value <= 100:
+                raise TVError("The volume must be 0 to 100")
         async with self.lock:
             result = await self._command(cmd, value)
         self._status_at = 0  # state likely changed
@@ -339,6 +369,9 @@ class OnnTV(BaseTV):
                 if not remote.is_on:
                     remote.send_key_command("POWER")
             return {"ok": True, "note": "wake sent"}
+        if cmd in ("volume_set", "mute_on", "mute_off"):
+            raise TVError("The onn doesn't know its TV's volume. Use "
+                          "volume_up, volume_down, or mute (which switches).")
         remote = await self._connect()
         if cmd == "power_off":
             if remote.is_on:
@@ -489,6 +522,7 @@ class SamsungTV(BaseTV):
                 raise
             dev = self._device_info
         power = "on" if dev.get("PowerState", "on") == "on" else "standby"
+        known = False
         # The art channel can take many seconds, or never answer. That must
         # not hide that the TV is on, so wait only briefly and never ask twice
         # at once; a late answer counts for the next minute.
@@ -497,42 +531,80 @@ class SamsungTV(BaseTV):
                 self._mode_task = asyncio.create_task(self._ask_mode())
             await asyncio.wait([self._mode_task], timeout=2)
             asked, mode = self._mode
-            if mode in (True, "on") and time.time() - asked < 60:
+            known = mode is not None and time.time() - asked < 60
+            if known and mode in (True, "on"):
                 power = "art"
         await asyncio.wait([sound], timeout=1)
         volume, muted = sound.result() if sound.done() else (None, None)
         return {"reachable": True, "power": power, "app": dev.get("name", ""),
-                "volume": volume, "muted": muted}
+                "volume": volume, "muted": muted, "art_known": known}
 
     VOLUME_PORT = 9197
 
     async def _sound(self) -> tuple:
         """(volume, muted), or (None, None) if the TV doesn't say. The remote
         channel has neither, but the TV's media (UPnP) service does."""
-        import urllib.request
-        service = "urn:schemas-upnp-org:service:RenderingControl:1"
-
-        def ask(what):
-            body = (
-                '<?xml version="1.0"?><s:Envelope xmlns:s='
-                '"http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle='
-                '"http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
-                f'<u:Get{what} xmlns:u="{service}"><InstanceID>0</InstanceID>'
-                f'<Channel>Master</Channel></u:Get{what}></s:Body>'
-                '</s:Envelope>')
-            req = urllib.request.Request(
-                f"http://{self.host}:{self.VOLUME_PORT}"
-                "/upnp/control/RenderingControl1", body.encode(),
-                {"Content-Type": "text/xml; charset=utf-8",
-                 "SOAPAction": f'"{service}#Get{what}"'})
-            with urllib.request.urlopen(req, timeout=1.5) as reply:
-                text = reply.read(20000).decode(errors="ignore")
-            return int(re.search(rf"<Current{what}>(\d+)<", text)[1])
         try:
-            return await self._run(
-                lambda: (ask("Volume"), bool(ask("Mute"))), STATUS)
+            return await self._run(lambda: (
+                self._media("Volume"), bool(self._media("Mute"))), STATUS)
         except Exception:
             return None, None
+
+    def _media(self, what: str, value: int | None = None) -> int | None:
+        """Read "Volume" or "Mute" from the media service, or set it."""
+        import urllib.request
+        service = "urn:schemas-upnp-org:service:RenderingControl:1"
+        action = f"Get{what}" if value is None else f"Set{what}"
+        desired = "" if value is None else \
+            f"<Desired{what}>{value}</Desired{what}>"
+        body = (
+            '<?xml version="1.0"?><s:Envelope xmlns:s='
+            '"http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle='
+            '"http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+            f'<u:{action} xmlns:u="{service}"><InstanceID>0</InstanceID>'
+            f'<Channel>Master</Channel>{desired}</u:{action}></s:Body>'
+            '</s:Envelope>')
+        req = urllib.request.Request(
+            f"http://{self.host}:{self.VOLUME_PORT}"
+            "/upnp/control/RenderingControl1", body.encode(),
+            {"Content-Type": "text/xml; charset=utf-8",
+             "SOAPAction": f'"{service}#{action}"'})
+        with urllib.request.urlopen(req, timeout=1.5) as reply:
+            text = reply.read(20000).decode(errors="ignore")
+        if value is not None:
+            return None
+        return int(re.search(rf"<Current{what}>(\d+)<", text)[1])
+
+    def _set_sound(self, what: str, target: int) -> int:
+        """Set it directly; if that has no effect, by remote keys. Returns
+        what the TV then says."""
+        try:
+            self._media(what, target)
+            time.sleep(0.3)
+        except OSError as e:
+            print(f"{self.id}: set {what}: {e!r}"[:200], flush=True)
+        try:
+            now = self._media(what)
+            if now != target:
+                tv = self._tv()
+                try:
+                    if what == "Mute":
+                        tv.send_key("KEY_MUTE", key_press_delay=0.05)
+                    else:
+                        tv.send_key(
+                            "KEY_VOLUP" if target > now else "KEY_VOLDOWN",
+                            times=abs(target - now), key_press_delay=0.1)
+                finally:
+                    tv.close()
+                time.sleep(0.6)
+                now = self._media(what)
+        except (OSError, TypeError) as e:
+            raise TVError(f"{self.cfg['name']} isn't reporting its volume, so "
+                          "it can't be set exactly.") from e
+        if now != target:
+            raise TVError(f"{self.cfg['name']} didn't take that: "
+                          f"{what.lower()} is {now}.")
+        return now
 
     async def _ask_mode(self):
         try:
@@ -585,6 +657,13 @@ class SamsungTV(BaseTV):
         if cmd == "app":
             await self._run(lambda: self._launch(str(value)), BUTTONS)
             return {"ok": True}
+        if cmd == "volume_set":
+            return {"ok": True, "volume": await self._run(
+                lambda: self._set_sound("Volume", value), BUTTONS)}
+        if cmd in ("mute_on", "mute_off"):
+            await self._run(lambda: self._set_sound(
+                "Mute", int(cmd == "mute_on")), BUTTONS)
+            return {"ok": True, "muted": cmd == "mute_on"}
         if cmd == "close_app":
             return {"ok": True, "closed":
                     await self._run(self._close_app, BUTTONS)}
@@ -1135,8 +1214,10 @@ class LGTV(BaseTV):
             await client.volume_down()
         elif cmd == "mute":
             await client.set_mute(not await client.get_muted())
+        elif cmd in ("mute_on", "mute_off"):
+            await client.set_mute(cmd == "mute_on")
         elif cmd == "volume_set":
-            await client.set_volume(int(value))
+            await client.set_volume(value)
         elif cmd == "channel_up":
             await client.channel_up()
         elif cmd == "channel_down":
@@ -1236,6 +1317,8 @@ class DemoTV(BaseTV):
         elif cmd == "volume_up": s["volume"] = min(100, s["volume"] + 1)
         elif cmd == "volume_down": s["volume"] = max(0, s["volume"] - 1)
         elif cmd == "mute": s["muted"] = not s["muted"]
+        elif cmd in ("mute_on", "mute_off"): s["muted"] = cmd == "mute_on"
+        elif cmd == "volume_set": s["volume"] = value
         elif cmd == "app": s["app"] = str(value)
         elif cmd == "close_app": s["app"] = "Home"
         return {"ok": True, "demo": True, "command": cmd}
@@ -1397,6 +1480,7 @@ async def sleep_then_off(tv_id: str, seconds: float) -> None:
                 if power in ("off", "standby", "art"):
                     return
                 await asyncio.wait_for(tv.command("power_off"), 20)
+                ACTIVITY.add("sleep timer", tv.cfg["name"], "power_off")
                 return
             except Exception as e:
                 print(f"sleep timer, {tv_id}, try {attempt + 1}: {e!r}",
@@ -1407,14 +1491,10 @@ async def sleep_then_off(tv_id: str, seconds: float) -> None:
             del SLEEP[tv_id]
 
 
-async def handle_sleep(request):
-    """{"minutes": 30} starts or replaces the timer, 0 cancels it."""
-    check_token(request)
-    tv = tv_or_404(request)
-    minutes = (await request.json()).get("minutes")
+def set_sleep(tv, minutes) -> None:
+    """Start or replace a TV's timer; 0 cancels it."""
     if type(minutes) not in (int, float) or not 0 <= minutes <= 720:
-        return web.json_response({"error": "minutes must be 0 to 720"},
-                                 status=400)
+        raise TVError("minutes must be 0 to 720")
     old = SLEEP.pop(tv.id, None)
     if old:
         old["task"].cancel()
@@ -1422,6 +1502,17 @@ async def handle_sleep(request):
         SLEEP[tv.id] = {
             "at": time.time() + minutes * 60,
             "task": asyncio.create_task(sleep_then_off(tv.id, minutes * 60))}
+
+
+async def handle_sleep(request):
+    """{"minutes": 30} starts or replaces the timer, 0 cancels it."""
+    check_token(request)
+    tv = tv_or_404(request)
+    minutes = (await request.json()).get("minutes")
+    try:
+        set_sleep(tv, minutes)
+    except TVError as e:
+        return web.json_response({"error": str(e)}, status=400)
     return web.json_response({"ok": True, "minutes": minutes})
 
 
@@ -1637,6 +1728,20 @@ async def handle_public_thumb(request):
                         headers={"Cache-Control": "max-age=604800"})
 
 
+async def show_piece(tv, slug: str) -> dict:
+    """Show a catalog piece, the same picture as the rotation uses: it is
+    downloaded and uploaded only if the Frame doesn't have it."""
+    import artfetch
+    entry = artfetch.entry_for(slug)  # unknown names stop here
+    content_id = await ensure_uploaded(tv, slug, await tv.art_ids())
+    # Choosing a piece also brings it back into the rotation.
+    update_rotation(hidden=[h for h in rotation_state()["hidden"]
+                            if h != slug])
+    await tv.art_select(content_id)
+    return {"ok": True, "content_id": content_id, "title": entry["title"],
+            "artist": entry["artist"]}
+
+
 async def handle_fetch_public(request):
     """Download a public-domain work, format it for the Frame, upload it."""
     check_token(request)
@@ -1651,15 +1756,7 @@ async def handle_fetch_public(request):
         return web.json_response({"error": "unknown format"}, status=400)
     try:
         if mode == "auto" and tv is rotation_tv():
-            # Same picture as the rotation uses: reuse it if it's there.
-            artfetch.entry_for(slug)  # unknown names stop here
-            content_id = await ensure_uploaded(tv, slug, await tv.art_ids())
-            # Choosing a piece also brings it back into the rotation.
-            update_rotation(hidden=[h for h in rotation_state()["hidden"]
-                                    if h != slug])
-            await tv.art_select(content_id)
-            result = {"ok": True, "content_id": content_id}
-            resolved = artfetch.entry_for(slug)
+            result = resolved = await show_piece(tv, slug)
         else:
             data, resolved = await asyncio.wait_for(
                 asyncio.get_running_loop().run_in_executor(
@@ -1845,6 +1942,10 @@ async def rotate_art(progress=lambda text: None) -> dict:
     done = await tv.art_rotate(changes, ids.get(pick), minutes)
     for content_id in done:
         (mine.add if changes[content_id] else mine.discard)(content_id)
+    if slideshow or pick != state["current_slug"] or done:
+        ACTIVITY.add("art rotation", tv.cfg["name"], "started its slideshow"
+                     if slideshow else "set artwork: " + next(
+                         e["title"] for e in ready if e["slug"] == pick))
     update_rotation(last_season=season, last_date=today.isoformat(),
                     current_slug=pick, favourited=sorted(mine),
                     slideshow_on=slideshow)
@@ -1913,6 +2014,7 @@ async def rotation_loop(app):
                 error = ROTATION_JOB["error"]
                 if error and error != last_error:
                     print(f"seasonal rotation: {error}", flush=True)
+                    ACTIVITY.add("art rotation", "", "update", error)
                 last_error = error
         except Exception as e:
             print(f"seasonal rotation: {e}", flush=True)
@@ -1940,8 +2042,16 @@ async def handle_rotation_get(request):
 async def handle_rotation_post(request):
     """Save settings; the Frame is updated in the background."""
     check_token(request)
-    import artfetch
     body = await request.json()
+    try:
+        change_rotation(body)
+    except TVError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    return web.json_response({"ok": True, "job": job_status()})
+
+
+def change_rotation(body: dict) -> None:
+    import artfetch
     changes = {k: body[k] for k in
                ("enabled", "cadence", "slideshow_minutes", "override",
                 "fill_only")
@@ -1954,10 +2064,9 @@ async def handle_rotation_post(request):
             and changes.get("override") in (
                 None, *artfetch.SEASONS, *artfetch.COLLECTIONS,
                 *artfetch.packs())):
-        return web.json_response({"error": "invalid setting"}, status=400)
+        raise TVError("invalid setting")
     update_rotation(**changes)
     start_rotation_job()
-    return web.json_response({"ok": True, "job": job_status()})
 
 
 async def handle_rotate_now(request):
@@ -1970,6 +2079,238 @@ async def handle_rotate_now(request):
     update_rotation(offset=rotation_state()["offset"] + 1)
     start_rotation_job(manual=True)
     return web.json_response({"ok": True, "job": job_status()})
+
+
+# ---------------------------------------------------------------- all off
+async def all_off(keep: BaseTV | None = None) -> dict:
+    """Turn off every TV that is on, except keep. One showing art stays."""
+    done = {"turned_off": [], "left_alone": [], "problems": []}
+
+    async def off(tv):
+        name = tv.cfg["name"]
+        try:
+            power = (await tv.status(fresh=True)).get("power")
+            if power == "on":
+                await asyncio.wait_for(tv.command("power_off"), 20)
+                done["turned_off"].append(name)
+            elif power == "art":
+                done["left_alone"].append(f"{name} (showing art)")
+            elif power == "unknown":
+                done["problems"].append(f"{name} didn't answer")
+        except Exception as e:
+            done["problems"].append(f"{name}: {explain(e)}")
+    await asyncio.gather(*(off(tv) for tv in list(TVS.values())
+                           if tv is not keep and tv.configured))
+    return {"ok": not done["problems"], **done}
+
+
+# ---------------------------------------------------------------- scenes
+# {"name", "tv": id or None, "show": "tv" | "art", "app": name or None,
+#  "volume": 0-100 or None, "others_off": bool}
+
+SCENES_FILE = DATA / "scenes.json"
+_scene_lock = asyncio.Lock()
+
+
+def scenes() -> list:
+    try:
+        return json.loads(SCENES_FILE.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def scene_named(name) -> dict:
+    wanted = str(name or "").strip().lower()
+    for scene in scenes():
+        if scene["name"].lower() == wanted:
+            return scene
+    raise TVError(f"No scene called '{name}'. There are: " + (
+        ", ".join(s["name"] for s in scenes()) or "none yet"))
+
+
+def save_scene(body: dict, replace: bool) -> dict:
+    name = " ".join(str(body.get("name") or "").split())
+    if not 0 < len(name) <= 40:
+        raise TVError("Give the scene a name of up to 40 characters")
+    tv = tv_named(body["tv"]) if body.get("tv") else None
+    show = body.get("show") or "tv"
+    app = str(body.get("app") or "").strip()[:60] or None
+    volume = body.get("volume")
+    others_off = body.get("others_off") is True
+    if show not in ("tv", "art"):
+        raise TVError("show must be tv or art")
+    if tv is None and (app or volume is not None or show == "art"):
+        raise TVError("Choose which TV that is for")
+    if tv is None and not others_off:
+        raise TVError("Choose a TV, or turning the others off")
+    if show == "art" and (tv.cfg["brand"] != "samsung" or app):
+        raise TVError("Art is for the Frame, and without an app")
+    if volume is not None:
+        if type(volume) is not int or not 0 <= volume <= 100:
+            raise TVError("The volume must be 0 to 100")
+        if tv.cfg["brand"] == "onn":
+            raise TVError(f"{tv.cfg['name']} can't be set to an exact volume")
+    scene = {"name": name, "tv": tv.id if tv else None, "show": show,
+             "app": app, "volume": volume, "others_off": others_off}
+    kept = [s for s in scenes() if s["name"].lower() != name.lower()]
+    if len(kept) < len(scenes()) and not replace:
+        raise TVError(f"There is already a scene called '{name}'")
+    if len(kept) >= 20:
+        raise TVError("There are already 20 scenes")
+    SCENES_FILE.write_text(json.dumps([*kept, scene], indent=2))
+    return scene
+
+
+async def run_scene(scene: dict) -> dict:
+    """Do every step that can be done, and say which couldn't."""
+    did, problems = [], []
+    if _scene_lock.locked():
+        raise TVError("A scene is still starting. Try again in a moment.")
+    async with _scene_lock:
+        tv = tv_named(scene["tv"]) if scene["tv"] else None
+
+        async def others():
+            if scene["others_off"]:
+                result = await all_off(keep=tv)
+                did.extend(f"{n} off" for n in result["turned_off"])
+                problems.extend(result["problems"])
+
+        async def main():
+            if tv is None:
+                return
+            name = tv.cfg["name"]
+            try:
+                if scene["show"] == "art":
+                    if (await tv.status(fresh=True)).get("power") not in (
+                            "on", "art"):
+                        await tv.wake()
+                    await tv.command("art_on")
+                    did.append(f"{name} showing art")
+                else:
+                    await tv.wake()
+                    did.append(f"{name} on")
+            except Exception as e:
+                problems.append(f"{name}: {explain(e)}")
+                return
+            if scene["volume"] is not None:
+                try:
+                    await tv.command("volume_set", scene["volume"])
+                    did.append(f"volume {scene['volume']}")
+                except Exception as e:
+                    problems.append(f"volume: {explain(e)}")
+            if scene["app"]:
+                for attempt in (1, 2):  # just woken, it may not listen yet
+                    try:
+                        await tv.command("app_name", scene["app"])
+                        did.append(scene["app"])
+                        break
+                    except Exception as e:
+                        if attempt == 2:
+                            problems.append(f"{scene['app']}: {explain(e)}")
+                        else:
+                            await asyncio.sleep(3)
+        await asyncio.gather(others(), main())
+    return {"ok": not problems, "did": did, "problems": problems}
+
+
+async def handle_scenes(request):
+    check_token(request)
+    return web.json_response({"scenes": scenes()})
+
+
+async def handle_scene_post(request):
+    """action: save, run or delete."""
+    check_token(request)
+    body = await request.json()
+    action = request.match_info["action"]
+    try:
+        if action == "save":
+            return web.json_response(
+                {"ok": True, "scene": save_scene(body, replace=True)})
+        scene = scene_named(body.get("name"))
+        if action == "run":
+            return web.json_response(
+                await asyncio.wait_for(run_scene(scene), 80))
+        SCENES_FILE.write_text(json.dumps(
+            [s for s in scenes() if s["name"] != scene["name"]], indent=2))
+        return web.json_response({"ok": True})
+    except TVError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    except Exception as e:
+        return web.json_response({"error": explain(e)}, status=502)
+
+
+# ---------------------------------------------------------------- activity
+def describe_command(cmd, value) -> str:
+    if cmd == "text":
+        return "typed text"  # what was typed is nobody's business
+    return f"{cmd} {value}" if value not in (None, "") else str(cmd)
+
+
+def describe_request(request, body: dict) -> tuple | None:
+    """(tv name, what) for the log."""
+    tv = TVS.get(request.match_info.get("id", ""))
+    name = tv.cfg["name"] if tv else ""
+    what = request.path.split("/", 4)[-1] if tv else request.path[5:]
+    if what == "command":
+        return name, describe_command(body.get("command"), body.get("value"))
+    if what == "sleep":
+        return name, f"sleep timer: {body.get('minutes')} min" \
+            if body.get("minutes") else "sleep timer off"
+    if what == "art/fetch-public":
+        return name, f"show artwork {body.get('slug')}"
+    if what == "art/select":
+        return name, f"show artwork {body.get('id')}"
+    if what == "art/delete":
+        return name, f"deleted {len(body.get('ids') or [])} artworks"
+    if what in ("art/settings", "art/rotation"):
+        return name, f"{what.replace('/', ' ')}: " + ", ".join(
+            f"{k} {v}" for k, v in body.items())
+    if what.startswith("scenes/"):
+        return name, f"scene {body.get('name')}: {what[7:]}"
+    if what == "config":
+        tv = TVS.get(str(body.get("id")))
+        return (tv.cfg["name"] if tv else ""), "Setup changed"
+    return name, {"pair": "pair", "art/upload": "photo uploaded",
+                  "art/rotate-now": "next piece"}.get(what, what)
+
+
+@web.middleware
+async def log_posts(request, handler):
+    response = await handler(request)  # a wrong token raises: not logged
+    if request.method == "POST" and request.path.startswith("/api/") and \
+            response.status != 403:
+        try:
+            body = {} if request.content_type.startswith("multipart") \
+                else json.loads(await request.read() or b"{}")
+            answer = json.loads(response.body)
+            problems = answer.get("error") or \
+                "; ".join(answer.get("problems") or [])
+            ACTIVITY.add(
+                "phone" if "X-Remote-Token" in request.headers else "script",
+                *describe_request(request, body), problems or None)
+        except Exception as e:  # the log must never break a button
+            print(f"activity log: {e!r}"[:200], flush=True)
+    return response
+
+
+async def handle_activity(request):
+    check_token(request)
+    return web.json_response({"activity": ACTIVITY.recent(200)})
+
+
+async def activity_loop(app):
+    """Save the log, and look at the Frame once a minute even when nobody has
+    the remote open, so that changes it makes by itself are noted."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            ACTIVITY.save()
+            tv = rotation_tv()
+            if tv is not None and tv.configured and not DEMO:
+                await tv.status(fresh=True)
+        except Exception as e:
+            print(f"activity log: {e!r}"[:200], flush=True)
 
 
 # ---------------------------------------------------------------- MCP
@@ -1987,14 +2328,15 @@ MCP_TOOLS = [
     {"name": "tv_command",
      "description": "Send one remote command to a TV. Commands: power_on, "
                     "power_off, art_toggle, art_on, art_off, screen_off, "
-                    "volume_up, volume_down, volume_set (value; LG only), "
-                    "mute, "
+                    "volume_up, volume_down, volume_set (value 0-100), "
+                    "mute (switches), mute_on, mute_off, "
                     "channel_up, channel_down, up, down, left, right, ok, "
                     "back, home, menu, exit, info, guide, source, "
                     "play_pause, play, pause, stop, rewind, fast_forward, "
                     "captions, close_app (not onn), app_name (value: Stremio, "
                     "Netflix, YouTube, Prime Video...), input (value), "
-                    "text (value; not Samsung).",
+                    "text (value; not Samsung). volume_set, mute_on and "
+                    "mute_off don't work on the onn.",
      "inputSchema": {"type": "object",
                      "properties": {
                          "tv": {"type": "string",
@@ -2050,11 +2392,96 @@ MCP_TOOLS = [
                          "press_ok": {"type": "boolean"}},
                      "required": ["tv", "service"]}},
     {"name": "frame_art_rotation",
-     "description": "Seasonal art rotation state; with action=next, skip "
-                    "to the next piece.",
+     "description": "The Frame's automatic art rotation. Without arguments: "
+                    "its state. action=next skips to the next piece. Or "
+                    "change it: enabled; collection (a key from find_art, or "
+                    "'seasons' to follow the time of year); cadence daily or "
+                    "slideshow, with slideshow_minutes; fill_only leaves out "
+                    "pieces that need a mat. Updating the Frame continues in "
+                    "the background.",
      "inputSchema": {"type": "object",
-                     "properties": {"action": {"type": "string",
-                                               "enum": ["status", "next"]}}}},
+                     "properties": {
+                         "action": {"type": "string",
+                                    "enum": ["status", "next"]},
+                         "enabled": {"type": "boolean"},
+                         "collection": {"type": "string"},
+                         "cadence": {"type": "string",
+                                     "enum": ["daily", "slideshow"]},
+                         "slideshow_minutes": {
+                             "type": "integer",
+                             "enum": [3, 15, 60, 720, 1440]},
+                         "fill_only": {"type": "boolean"}}}},
+    {"name": "find_art",
+     "description": "Search the paintings the Frame can show, including ones "
+                    "not on it yet: words from title, artist, collection or "
+                    "season, and/or a collection key. Returns slugs for "
+                    "show_art, and the list of collections.",
+     "inputSchema": {"type": "object",
+                     "properties": {"query": {"type": "string"},
+                                    "collection": {"type": "string"}}}},
+    {"name": "show_art",
+     "description": "Show a painting on the Frame by slug (from find_art), "
+                    "downloading it if needed, which can take a minute. "
+                    "This switches the TV to art even if someone is watching. "
+                    "The Frame must be on or showing art.",
+     "inputSchema": {"type": "object",
+                     "properties": {"slug": {"type": "string"}},
+                     "required": ["slug"]}},
+    {"name": "frame_art_brightness",
+     "description": "Set the brightness of art on the Frame, 1 to 10. See "
+                    "frame_art for the current one.",
+     "inputSchema": {"type": "object",
+                     "properties": {"brightness": {
+                         "type": "integer", "minimum": 1, "maximum": 10}},
+                     "required": ["brightness"]}},
+    {"name": "sleep_timer",
+     "description": "Turn a TV off after some minutes (up to 720); 0 cancels. "
+                    "The Frame is left alone if it is showing art by then.",
+     "inputSchema": {"type": "object",
+                     "properties": {
+                         "tv": {"type": "string",
+                                "description": "ID or name, see tv_status"},
+                         "minutes": {"type": "integer",
+                                     "minimum": 0, "maximum": 720}},
+                     "required": ["tv", "minutes"]}},
+    {"name": "all_tvs_off",
+     "description": "Turn off every TV that is on. A Frame showing art is "
+                    "left alone.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "scenes",
+     "description": "List the saved scenes, or start one by giving run its "
+                    "name. Starting can take half a minute.",
+     "inputSchema": {"type": "object",
+                     "properties": {"run": {"type": "string"}}}},
+    {"name": "save_scene",
+     "description": "Save a scene: turn on a TV, set its volume, open an app; "
+                    "or show art on the Frame (show=art); others_off turns "
+                    "the other TVs off. Without tv, others_off turns all off. "
+                    "Only when the user asks for one. replace=true overwrites "
+                    "a scene of the same name.",
+     "inputSchema": {"type": "object",
+                     "properties": {
+                         "name": {"type": "string"},
+                         "tv": {"type": "string"},
+                         "show": {"type": "string", "enum": ["tv", "art"]},
+                         "app": {"type": "string",
+                                 "description": "Such as Netflix"},
+                         "volume": {"type": "integer",
+                                    "minimum": 0, "maximum": 100},
+                         "others_off": {"type": "boolean"},
+                         "replace": {"type": "boolean"}},
+                     "required": ["name"]}},
+    {"name": "activity_log",
+     "description": "What happened, newest first: who (phone, assistant, art "
+                    "rotation, sleep timer, script, or the TV itself changing "
+                    "state), which TV, what, and any error. The Frame's own "
+                    "changes are noticed within about a minute.",
+     "inputSchema": {"type": "object",
+                     "properties": {
+                         "tv": {"type": "string"},
+                         "hours": {"type": "number"},
+                         "limit": {"type": "integer",
+                                   "minimum": 1, "maximum": 200}}}},
 ]
 
 
@@ -2128,7 +2555,135 @@ async def _play_title(args: dict) -> dict:
             "note": "Sent. The TV doesn't confirm that the title opened."}
 
 
+def find_art(query: str = "", collection: str = "") -> dict:
+    import artfetch
+    import unicodedata
+
+    def plain(text):
+        return "".join(c for c in unicodedata.normalize("NFD", text.lower())
+                       if not unicodedata.combining(c))
+    packs = artfetch.packs()
+    keys = [*artfetch.COLLECTIONS, *artfetch.SEASONS, *packs]
+    if collection and collection not in keys:
+        raise TVError("No such collection. There are: " + ", ".join(keys))
+    pieces, sets = {}, {}
+    for key in [collection] if collection else keys:
+        for e in artfetch.pieces_for(key):
+            pieces[e["slug"]] = e
+            sets.setdefault(e["slug"], []).append(artfetch.set_name(key))
+    if not collection:
+        pieces = {e["slug"]: e for e in artfetch.CURATED} | pieces
+    also = {"snow": "winter", "snowy": "winter", "ice": "winter",
+            "fall": "autumn", "ocean": "sea", "beach": "sea", "xmas":
+            "christmas", "japan": "japanese", "flower": "flowers"}
+    words = [w for w in re.findall(r"\w+", plain(query)) if w not in (
+        "a", "an", "the", "of", "with", "by", "in", "on", "and", "some",
+        "art", "painting", "paintings", "piece", "picture")]
+    scored = []
+    for slug, e in pieces.items():
+        text = plain(" ".join([e["title"], e["artist"], slug,
+                               *sets.get(slug, [])]))
+        hits = sum(w in text or also.get(w, "\0") in text for w in words)
+        fills = "file" in e or slug in artfetch.FILLS
+        if hits or not words:
+            scored.append((-hits, not fills, e["title"], {
+                "slug": slug, "title": e["title"], "artist": e["artist"],
+                "collections": sets.get(slug, []), "fills_screen": fills}))
+    scored.sort(key=lambda x: x[:3])
+    best = [x for x in scored if x[0] == scored[0][0]]
+    return {"matched_every_word": bool(best) and -best[0][0] == len(words),
+            "total": len(best), "art": [x[3] for x in best[:30]],
+            "collections": {k: artfetch.set_name(k) for k in keys}}
+
+
+def rotation_summary() -> dict:
+    import artfetch
+    state = rotation_state()
+    try:
+        current = artfetch.entry_for(state["current_slug"])["title"]
+    except Exception:
+        current = None
+    return {**{k: state[k] for k in ("enabled", "cadence",
+                                     "slideshow_minutes", "fill_only")},
+            "collection": state["override"] or "seasons",
+            "showing_set": artfetch.set_name(state["season"]),
+            "current_piece": current,
+            "pieces": len(artfetch.pieces_for(state["season"],
+                                              state["fill_only"])),
+            "job": job_status()}
+
+
+_showing: set = set()  # keeps running downloads from being discarded
+
+
+async def _show_art(frame, slug: str) -> dict:
+    task = asyncio.create_task(show_piece(frame, slug))
+    _showing.add(task)
+
+    def finished(t):
+        _showing.discard(t)
+        if not t.cancelled() and t.exception():
+            print(f"show {slug}: {explain(t.exception())}", flush=True)
+    task.add_done_callback(finished)
+    done, _ = await asyncio.wait([task], timeout=50)
+    if done:
+        return task.result()
+    return {"ok": True, "note": "Still downloading; it will appear on the "
+                                "Frame when ready."}
+
+
+READ_ONLY = ("tv_status", "tv_apps", "frame_art", "find_art", "activity_log")
+
+
+def log_call(name: str, args: dict, error: str | None) -> None:
+    """Note what an assistant did, but not what it only looked at."""
+    try:
+        if name in READ_ONLY or name == "scenes" and not args.get("run") or \
+                name == "frame_art_rotation" and (
+                    args.get("action") == "status" or not args):
+            return
+        try:
+            tv = tv_named(args["tv"]).cfg["name"]
+        except (KeyError, TVError):
+            tv = rotation_tv().cfg["name"] if "art" in name and \
+                rotation_tv() else ""
+        what = describe_command(args.get("command"), args.get("value")) \
+            if name == "tv_command" else f"{name}: " + ", ".join(
+                f"{k} {v}" for k, v in args.items() if k != "tv")
+        ACTIVITY.add("assistant", tv, what.rstrip(": "), error)
+    except Exception as e:
+        print(f"activity log: {e!r}"[:200], flush=True)
+
+
 async def _mcp_call(name: str, args: dict):
+    if name == "sleep_timer":
+        tv = tv_named(args.get("tv"))
+        set_sleep(tv, args.get("minutes"))
+        return {"ok": True, "tv": tv.cfg["name"],
+                "minutes": args["minutes"]}
+    if name == "all_tvs_off":
+        return await all_off()
+    if name == "scenes":
+        if args.get("run"):
+            return await asyncio.wait_for(
+                run_scene(scene_named(args["run"])), 80)
+        return {"scenes": scenes()}
+    if name == "save_scene":
+        return {"ok": True, "scene": save_scene(
+            args, replace=args.get("replace") is True)}
+    if name == "activity_log":
+        import datetime
+        tv = tv_named(args["tv"]).cfg["name"] if args.get("tv") else None
+        limit = max(1, min(200, int(args.get("limit") or 50)))
+        return {"activity": [
+            {"time": datetime.datetime.fromtimestamp(e["at"]).astimezone()
+             .isoformat(timespec="seconds"),
+             **{k: e[k] for k in ("who", "tv", "what", "times", "error")}}
+            for e in ACTIVITY.recent(limit, tv, args.get("hours"))]}
+    if name == "find_art":
+        return await asyncio.get_running_loop().run_in_executor(
+            None, find_art, str(args.get("query") or ""),
+            str(args.get("collection") or ""))
     if name == "play_title":
         return await asyncio.wait_for(_play_title(args), 75)
     if name == "tv_status":
@@ -2147,13 +2702,27 @@ async def _mcp_call(name: str, args: dict):
     if name == "frame_art_select":
         return await asyncio.wait_for(
             frame.art_select(str(args.get("content_id"))), 25)
+    if name == "show_art":
+        return await _show_art(frame, str(args.get("slug")))
+    if name == "frame_art_brightness":
+        level = args.get("brightness")
+        if type(level) is not int or not 1 <= level <= 10:
+            raise TVError("brightness must be 1 to 10")
+        return await asyncio.wait_for(
+            frame.art_settings({"brightness": level}), 25)
     if name == "frame_art_rotation":
+        changes = {k: args[k] for k in ("enabled", "cadence", "fill_only",
+                                        "slideshow_minutes") if k in args}
+        if "collection" in args:
+            changes["override"] = None if args["collection"] == "seasons" \
+                else args["collection"]
+        if changes:
+            change_rotation(changes)
         if args.get("action") == "next":
             update_rotation(offset=rotation_state()["offset"] + 1)
             start_rotation_job(manual=True)
-        state = rotation_state()
-        state["job"] = job_status()
-        return state
+        return await asyncio.get_running_loop().run_in_executor(
+            None, rotation_summary)
     raise TVError(f"unknown tool '{name}'")
 
 
@@ -2186,15 +2755,17 @@ async def handle_mcp(request):
         result = {"tools": MCP_TOOLS}
     elif method == "tools/call":
         params = msg.get("params") or {}
+        name, args = params.get("name", ""), params.get("arguments") or {}
         try:
-            data = await _mcp_call(params.get("name", ""),
-                                   params.get("arguments") or {})
+            data = await _mcp_call(name, args)
+            log_call(name, args, "; ".join(data.get("problems") or []) or None)
             result = {"content": [{"type": "text",
                                    "text": json.dumps(data)}],
                       "structuredContent": data, "isError": False}
         except Exception as e:
             text = "The TV didn't respond — is it on?" if isinstance(
-                e, asyncio.TimeoutError) else str(e) or type(e).__name__
+                e, asyncio.TimeoutError) else explain(e)
+            log_call(name, args, text)
             result = {"content": [{"type": "text", "text": text[:300]}],
                       "isError": True}
     else:
@@ -2212,7 +2783,7 @@ async def mcp_get(request):
 
 def make_app() -> web.Application:
     app = web.Application(client_max_size=30 * 1024 * 1024,  # art uploads
-                          middlewares=[own_page_only])
+                          middlewares=[own_page_only, log_posts])
     app.router.add_post("/mcp", handle_mcp)
     app.router.add_get("/mcp", mcp_get)
     app.router.add_get("/api/tvs", handle_tvs)
@@ -2229,6 +2800,10 @@ def make_app() -> web.Application:
     app.router.add_post("/api/tvs/{id}/art/upload", handle_art_upload)
     app.router.add_post("/api/tvs/{id}/art/delete", handle_art_delete)
     app.router.add_post("/api/tvs/{id}/art/settings", handle_art_settings)
+    app.router.add_get("/api/activity", handle_activity)
+    app.router.add_get("/api/scenes", handle_scenes)
+    app.router.add_post("/api/scenes/{action:save|run|delete}",
+                        handle_scene_post)
     app.router.add_get("/api/art/public", handle_public_art)
     app.router.add_get("/api/art/public/thumb/{slug}", handle_public_thumb)
     app.router.add_post("/api/tvs/{id}/art/fetch-public",
@@ -2239,7 +2814,12 @@ def make_app() -> web.Application:
     async def start_rotation(app):
         # Keep a reference, or Python may discard the running task.
         ROTATION_JOB["loop"] = asyncio.create_task(rotation_loop(app))
+        ROTATION_JOB["log_loop"] = asyncio.create_task(activity_loop(app))
+
+    async def save_log(app):
+        ACTIVITY.save()
     app.on_startup.append(start_rotation)
+    app.on_shutdown.append(save_log)
     app.router.add_get("/", lambda r: web.FileResponse(
         ROOT / "static" / "index.html",
         headers={"Cache-Control": "no-cache"}))  # updates show at once

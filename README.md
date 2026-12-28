@@ -169,10 +169,20 @@ A Cloudflare Tunnel works too, but only with a Cloudflare Access login in front
 of the whole hostname that allows just your household. When that login runs
 out, the page reloads and shows it again.
 
+## Scenes and activity
+
+Both are in the ⋮ menu. A **scene** turns on a TV, opens an app, sets the
+volume, and can turn the other TVs off, in one tap. **Activity** lists what
+your phone, an assistant, the art rotation and the sleep timer did, and when a
+TV was seen to change. The Frame is checked once a minute for that. Text you
+type is never recorded. The last 1000 entries are kept in
+`data/activity.json`, on the bridge only.
+
 ## Assistants (MCP)
 
-`POST /mcp` is an MCP server (streamable HTTP): TV status and commands, Frame
-art, and `play_title`, which opens a film or episode in Stremio on the onn, or
+`POST /mcp` is an MCP server (streamable HTTP): TV status and commands, sleep
+timer, scenes, all TVs off, finding and showing paintings, the art rotation and
+brightness, the activity log, and `play_title`, which opens a film or episode in Stremio on the onn, or
 a Netflix title on the onn or Frame (experimental on the Frame). If the app on
 the onn was closed, it picks the highlighted profile on the way. It has the
 same protection as the rest: the login in front of the hostname, and
@@ -188,6 +198,9 @@ POST /api/tvs/{onn|frame|lg}/command   {"command":"volume_up"}
                                        {"command":"text","value":"dune part two"}
 GET  /api/tvs/{id}/apps                installed apps (Frame/LG live from TV)
 GET  /api/tvs/{id}/inputs
+GET  /api/activity                     what happened, newest first
+GET  /api/scenes
+POST /api/scenes/{save|run|delete}     {"name":"Movie night"}
 POST /api/tvs/{id}/pair                {"code":"ABC123"}  (code only for onn)
 POST /api/config                       {"id":"lg","host":"192.168.1.50","mac":"…"}
 ```

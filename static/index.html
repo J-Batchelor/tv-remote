@@ -123,6 +123,9 @@
   #art-wrap details[open]{padding-bottom:14px}
   #art-wrap summary{font-weight:600;padding:16px 0;cursor:pointer}
   .card{background:var(--card);border-radius:20px;padding:14px;margin-top:10px}
+  #activity-list div{padding:10px 0;border-top:1px solid #3c3c44;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+  #activity-list div:first-child{border-top:0}
+  #activity-list .small{display:block} #activity-list .bad{color:var(--bad);display:block}
   /* art gallery */
   #art-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
   #art-grid button{padding:0;overflow:hidden;border-radius:12px;border:3px solid transparent;
@@ -340,6 +343,8 @@
     <button data-cmd="power_off">Turn off</button>
     <button id="all-off">All TVs off</button>
   </div>
+  <h2>Scenes</h2>
+  <div class="grid two" id="scenes"></div>
   <h2 id="sleep-title">Sleep timer</h2>
   <div class="grid four">
     <button data-sleep="30">30 min</button>
@@ -360,7 +365,30 @@
   </div>
   <h2>Apps</h2>
   <div class="grid" id="apps"><span class="small">Loading…</span></div>
-  <button data-open="setup" style="width:100%;margin-top:20px">Set up this TV</button>
+  <button data-open="activity" style="width:100%;margin-top:20px">Activity</button>
+  <button data-open="setup" style="width:100%;margin-top:8px">Set up this TV</button>
+</div></div>
+
+<div class="over" id="activity"><div>
+  <div class="bar"><b>Activity</b><button data-close>Done</button></div>
+  <div id="activity-list"></div>
+</div></div>
+
+<div class="over" id="scene-edit"><div>
+  <div class="bar"><b>New scene</b><button data-close>Cancel</button></div>
+  <label for="scene-name">Name</label>
+  <input id="scene-name" maxlength="40" placeholder="Movie night">
+  <label for="scene-tv">Turn on</label><select id="scene-tv"></select>
+  <div id="scene-show-row"><label for="scene-show">Show</label>
+    <select id="scene-show"><option value="tv">TV</option><option value="art">Art</option></select></div>
+  <div id="scene-app-row"><label for="scene-app">Open</label>
+    <select id="scene-app"><option value="">Nothing</option><option>Netflix</option><option>Stremio</option><option>YouTube</option><option>Prime Video</option></select></div>
+  <div id="scene-volume-row"><label for="scene-volume">Volume, 0 to 100</label>
+    <input id="scene-volume" inputmode="numeric" placeholder="Leave empty to keep it as it is"></div>
+  <label style="display:flex;align-items:center;gap:10px;margin:14px 0">
+    <input type="checkbox" id="scene-others" style="width:22px;height:22px;flex:none;margin:0">
+    Turn the other TVs off</label>
+  <button id="scene-save" style="width:100%">Save scene</button>
 </div></div>
 
 <div id="toast"></div>
@@ -491,9 +519,98 @@ $$('[data-open]').forEach(b => b.onclick = () => {
     $('#setup-name').value = cur()?.name || '';
     $('#setup-host').value = $('#setup-mac').value = '';
   }
+  if (b.dataset.open === 'activity') loadActivity();
+  if (b.dataset.open === 'more') loadScenes();
 });
 $$('[data-close]').forEach(b => b.onclick = closeSheets);
 $$('.over').forEach(o => o.onclick = e => { if (e.target === o) closeSheets(); });
+
+const WORDS = {power_on:'Turn on', power_off:'Turn off', app_name:'Open', app:'Open', volume_set:'Volume',
+  art_toggle:'Art Mode on/off', art_on:'Art Mode on', art_off:'Art Mode off', mute:'Mute on/off',
+  mute_on:'Mute', mute_off:'Unmute', close_app:'Close app', screen_off:'Screen on/off', ok:'OK',
+  input:'Input', play_pause:'Play / Pause', captions:'Captions'};
+const WHO = {phone:'phone remote', assistant:'assistant', script:'script'};
+function plain(what){
+  const [first, ...rest] = what.split(' ');
+  const words = WORDS[first] || (first[0] || '').toUpperCase() + first.slice(1).replaceAll('_', ' ');
+  return [words, ...rest].join(' ');
+}
+async function loadActivity(){
+  const box = $('#activity-list');
+  box.innerHTML = '<span class="small">Loading…</span>';
+  try{
+    const list = (await api('/api/activity')).activity;
+    box.innerHTML = list.map(e => {
+      const at = new Date(e.at * 1000), seen = e.who === 'TV';
+      const day = at.toDateString() === new Date().toDateString() ? ''
+        : at.toLocaleDateString([], {weekday:'short', month:'short', day:'numeric'}) + ', ';
+      const time = day + at.toLocaleTimeString([], {hour:'numeric', minute:'2-digit', second:'2-digit'});
+      return `<div><b>${esc(e.tv || 'All')}</b> · ${esc(seen ? e.what : plain(e.what))}${e.times > 1 ? ' ×' + e.times : ''}
+        ${e.error ? `<span class="bad">${esc(e.error)}</span>` : ''}
+        <span class="small">${esc(time + (seen ? ' · noticed' : ' · by ' + (WHO[e.who] || e.who)))}</span></div>`;
+    }).join('') || '<span class="small">Nothing yet.</span>';
+  }catch(e){ box.innerHTML = `<span class="small">${esc(e.message)}</span>`; }
+}
+// ---- scenes
+let sceneList = [], removing = false;
+async function loadScenes(){
+  removing = false;
+  try{ sceneList = (await api('/api/scenes')).scenes; }catch(e){ toast(e.message, true); }
+  drawScenes();
+}
+function drawScenes(){
+  $('#scenes').innerHTML = sceneList.map((s, i) =>
+    `<button data-scene="${i}">${removing ? '🗑 ' : ''}${esc(s.name)}</button>`).join('') +
+    (removing ? '<button id="scene-stop">Done</button>' : '<button id="scene-new">+ New scene</button>' +
+      (sceneList.length ? '<button id="scene-remove">Remove…</button>' : ''));
+  $$('[data-scene]').forEach(b => b.onclick = async () => {
+    const {name} = sceneList[b.dataset.scene];
+    const post = action => api('/api/scenes/' + action, {method:'POST', body:JSON.stringify({name})});
+    try{
+      if (removing){
+        if (confirm(`Remove “${name}”?`)){ await post('delete'); loadScenes(); }
+        return;
+      }
+      closeSheets(); toast(`Starting ${name}…`);
+      const r = await post('run');
+      toast(r.ok ? `${name} is ready` : r.problems.join('; '), !r.ok); load();
+    }catch(e){ toast(e.message, true); }
+  });
+  if (removing) $('#scene-stop').onclick = () => { removing = false; drawScenes(); };
+  else {
+    $('#scene-new').onclick = newScene;
+    if (sceneList.length) $('#scene-remove').onclick = () => { removing = true; drawScenes(); };
+  }
+}
+function newScene(){
+  $('#scene-tv').innerHTML = tvs.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('') +
+    '<option value="">No TV</option>';
+  $('#scene-tv').value = cur().id;
+  $('#scene-name').value = $('#scene-volume').value = $('#scene-app').value = '';
+  $('#scene-show').value = 'tv'; $('#scene-others').checked = false;
+  sceneFields(); closeSheets(); $('#scene-edit').classList.add('open');
+}
+function sceneFields(){
+  const brand = tvs.find(t => t.id === $('#scene-tv').value)?.brand;
+  if (brand !== 'samsung') $('#scene-show').value = 'tv';
+  $('#scene-show-row').hidden = brand !== 'samsung';
+  $('#scene-app-row').hidden = !brand || $('#scene-show').value === 'art';
+  $('#scene-volume-row').hidden = !brand || brand === 'onn';
+}
+$('#scene-tv').onchange = $('#scene-show').onchange = sceneFields;
+$('#scene-save').onclick = async () => {
+  const name = $('#scene-name').value.trim(), volume = $('#scene-volume').value.trim();
+  if (sceneList.some(s => s.name.toLowerCase() === name.toLowerCase()) &&
+      !confirm(`Replace “${name}”?`)) return;
+  try{
+    await api('/api/scenes/save', {method:'POST', body:JSON.stringify({name,
+      tv: $('#scene-tv').value || null, show: $('#scene-show').value,
+      app: $('#scene-app-row').hidden ? null : $('#scene-app').value,
+      volume: $('#scene-volume-row').hidden || !volume ? null : Number(volume),
+      others_off: $('#scene-others').checked})});
+    closeSheets(); $('#more').classList.add('open'); loadScenes(); toast('Scene saved');
+  }catch(e){ toast(e.message, true); }
+};
 
 async function loadApps(){
   const t = cur(); if (!t) return;
