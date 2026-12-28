@@ -70,6 +70,10 @@ git clone https://github.com/J-Batchelor/tv-remote && cd tv-remote
 ./install-pi.sh --tailscale   # same, plus Tailscale for use away from home
 ```
 
+To update an install made with `git clone`, run `./update.sh`. It keeps your
+settings and pairings, and goes back to the previous version if the new one
+doesn't start.
+
 It prints the phone URL (`http://<pi-ip>:8787`) and the TVs it found.
 Any Pi from a 3B+ up is plenty; it sips power and the service restarts
 itself after reboots or power blips.
