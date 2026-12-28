@@ -536,8 +536,9 @@ class SamsungTV(BaseTV):
 
     async def _ask_mode(self):
         try:
-            mode = await self._run(
-                lambda: self._art(lambda a: a.get_artmode()), STATUS)
+            async with self._art_lock:
+                mode = await self._run(
+                    lambda: self._art(lambda a: a.get_artmode()), STATUS)
         except Exception as e:
             print(f"{self.id}: no Art Mode answer: {e!r}"[:200], flush=True)
             mode = None
@@ -580,17 +581,7 @@ class SamsungTV(BaseTV):
             await self._run(lambda: self._hold("KEY_POWER", 3.5), BUTTONS)
             return {"ok": True}
         if cmd in ("art_on", "art_off", "art_toggle"):
-            def art():
-                tv = self._tv()
-                try:
-                    cur = tv.art().get_artmode()
-                    on = cur in (True, "on")
-                    target = {"art_on": True, "art_off": False}.get(cmd, not on)
-                    tv.art().set_artmode(target)
-                    return {"ok": True, "art_mode": target}
-                finally:
-                    tv.close()
-            return await self._run(art, BUTTONS)
+            return await self._switch_art(cmd)
         if cmd == "app":
             await self._run(lambda: self._launch(str(value)), BUTTONS)
             return {"ok": True}
@@ -609,6 +600,47 @@ class SamsungTV(BaseTV):
             await self._run(lambda: self._send(SAM_KEYS[cmd]), BUTTONS)
             return {"ok": True}
         raise TVError(f"Frame doesn't support '{cmd}'")
+
+    async def _switch_art(self, cmd) -> dict:
+        """Ask over the art channel. That often doesn't open while an app is
+        playing; a short power press switches between TV and art too."""
+        asked, mode = self._mode
+        fresh = time.time() - asked < 60
+        sent = []
+
+        def switch(art):
+            on = art.get_artmode() in (True, "on")
+            target = {"art_on": True, "art_off": False}.get(cmd, not on)
+            if target != on:
+                sent.append(target)
+                if not art.set_artmode(target):
+                    raise TVError(f"{self.cfg['name']} didn't confirm the "
+                                  "switch. Check the TV, then try again.")
+            return target
+
+        if not (fresh and mode is None):  # else: just failed, don't wait again
+            try:
+                await asyncio.wait_for(self._art_lock.acquire(), 3)
+                try:
+                    target = await self._run(
+                        lambda: self._art(switch, timeout=4), BUTTONS)
+                finally:
+                    self._art_lock.release()
+                self._mode = (time.time(), "on" if target else "off")
+                return {"ok": True, "art_mode": target}
+            except Exception as e:
+                if sent:  # it may still switch: a press could undo that
+                    raise
+                print(f"{self.id}: art channel: {type(e).__name__}", flush=True)
+        was_art = fresh and mode in (True, "on")
+        if cmd == "art_on" and was_art:
+            return {"ok": True, "art_mode": True}
+        if cmd == "art_off" and not was_art:
+            raise TVError(f"{self.cfg['name']} didn't say whether it's "
+                          "showing art. Try the Art Mode button.")
+        await self._run(lambda: self._send("KEY_POWER"), BUTTONS)
+        self._mode = (0.0, None)
+        return {"ok": True, "via": "power key"}
 
     def _send(self, key):
         tv = self._tv()
@@ -767,8 +799,12 @@ class SamsungTV(BaseTV):
     def _wake_to_tv(self, tv):
         """App list/launch hang or no-op in Art Mode. Exit to TV mode first."""
         try:
-            if tv.art().get_artmode() in (True, "on"):
-                tv.art().set_artmode(False)
+            def leave(art):
+                on = art.get_artmode() in (True, "on")
+                if on:
+                    art.set_artmode(False)
+                return on
+            if self._art(leave, timeout=4):
                 time.sleep(2.5)
         except Exception:
             pass
@@ -836,12 +872,12 @@ class SamsungTV(BaseTV):
                 "note": "Press Allow on the TV, then tap Pair again."}
 
     # ---- Art Mode ------------------------------------------------------
-    def _art(self, fn):
+    def _art(self, fn, timeout=6):
         """Run fn on a direct art connection. (Going through SamsungTVWS costs
         an extra request each time and leaves the art socket open.)"""
         from samsungframetv.art import SamsungTVArt
         self._require_paired()
-        art = SamsungTVArt(self.host, port=8002, timeout=6,
+        art = SamsungTVArt(self.host, port=8002, timeout=timeout,
                            token_file=self._token_file, name="TV Remote")
         try:
             return fn(art)
