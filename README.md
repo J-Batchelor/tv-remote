@@ -123,8 +123,9 @@ On an iPhone, use Share → Add to Home Screen to open it like an app.
 
 - **Scenes** turn on a TV, open an app, set the volume, and can turn the other
   TVs off. One can also put art on the Frame
-- **Sleep timer:** 30, 60 or 90 minutes per TV. It leaves the Frame alone if it
-  is showing art. Restarting the bridge cancels it
+- **Sleep timer:** 30, 60 or 90 minutes per TV, or any custom length from
+  1 to 720 minutes. It leaves the Frame alone if it is showing art, and it
+  survives restarting the bridge
 - **All TVs off** also turns off a Frame that is showing art. (The assistants'
   version leaves it on.)
 - **Activity** lists what your phone, an assistant, the art rotation and the

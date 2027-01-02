@@ -110,6 +110,10 @@
   .grid button{font-size:14px;font-weight:550;padding:15px 6px}
   .grid.two{grid-template-columns:1fr 1fr}
   .grid.four{grid-template-columns:repeat(4,1fr)}
+  #sleep-custom{display:grid;grid-template-columns:52px 1fr 52px 76px;gap:8px;margin-top:8px}
+  #sleep-custom input{margin:0;text-align:center}
+  #sleep-custom button{font-size:16px;font-weight:600}
+  #sleep-set{background:var(--accent);color:#fff}
   .grid button.lit{background:var(--accent);color:#fff}
   #digits button{font-size:22px;padding:18px 0}
   .row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -351,6 +355,13 @@
     <button data-sleep="60">60 min</button>
     <button data-sleep="90">90 min</button>
     <button data-sleep="0">Off</button>
+  </div>
+  <div id="sleep-custom">
+    <button id="sleep-less" aria-label="5 minutes less">−</button>
+    <input id="sleep-minutes" type="number" inputmode="numeric" min="1" max="720"
+      step="1" value="45" aria-label="Custom sleep timer minutes">
+    <button id="sleep-more" aria-label="5 minutes more">+</button>
+    <button id="sleep-set">Set</button>
   </div>
   <h2>TV</h2>
   <div class="grid">
@@ -695,13 +706,24 @@ $$('[data-name]').forEach(b => onTap(b, async () => {
 $('#close-app').onclick = async () => {
   if (await send('close_app')){ closeSheets(); toast('App closed'); }
 };
-$$('[data-sleep]').forEach(b => b.onclick = async () => {
-  const minutes = Number(b.dataset.sleep);
+async function setSleep(minutes){
   try{
     await api(`/api/tvs/${cur().id}/sleep`, {method:'POST', body:JSON.stringify({minutes})});
     toast(minutes ? `${cur().name} turns off in ${minutes} minutes` : 'Sleep timer off'); load();
   }catch(e){ toast(e.message, true); }
-});
+}
+$$('[data-sleep]').forEach(b => b.onclick = () => setSleep(Number(b.dataset.sleep)));
+const sleepBox = $('#sleep-minutes');
+const clampSleep = () => {
+  let m = Math.round(Number(sleepBox.value));
+  if (!Number.isFinite(m)) m = 45;
+  sleepBox.value = Math.min(720, Math.max(1, m));
+  return Number(sleepBox.value);
+};
+$('#sleep-less').onclick = () => { sleepBox.value = clampSleep() - 5; clampSleep(); };
+$('#sleep-more').onclick = () => { sleepBox.value = clampSleep() + 5; clampSleep(); };
+$('#sleep-set').onclick = () => setSleep(clampSleep());
+sleepBox.onkeydown = e => { if (e.key === 'Enter'){ e.preventDefault(); setSleep(clampSleep()); } };
 $('#kb-send').onclick = () => send('text', $('#kb-text').value);
 $('#kb-enter').onclick = async () => {
   if (await send('text', $('#kb-text').value))

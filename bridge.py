@@ -1463,9 +1463,37 @@ async def handle_tvs(request):
     return web.json_response({"tvs": await describe_tvs(), "demo": DEMO})
 
 
-# ---- sleep timer: tv id -> {"at": time, "task": task}. Kept in memory, so
-# restarting the bridge cancels it.
+# ---- sleep timer: tv id -> {"at": time, "task": task}. The deadlines are
+# saved, so restarting the bridge (an update, a reboot) keeps the timer.
 SLEEP: dict[str, dict] = {}
+SLEEP_FILE = DATA / "sleep-timers.json"
+
+
+def save_sleep() -> None:
+    try:
+        SLEEP_FILE.write_text(json.dumps(
+            {tv_id: t["at"] for tv_id, t in SLEEP.items()}))
+    except OSError as e:
+        print(f"sleep timer save: {e!r}", flush=True)
+
+
+def restore_sleep() -> None:
+    """Re-arm saved timers at startup. One that ran out while the bridge
+    was down fires at once if it is only just past; a long-stale one is
+    dropped, so a TV turned on days later is not switched off."""
+    try:
+        saved = json.loads(SLEEP_FILE.read_text())
+    except (OSError, ValueError):
+        return
+    now = time.time()
+    for tv_id, at in saved.items():
+        if tv_id not in TVS or type(at) not in (int, float):
+            continue
+        if at < now - 900:
+            continue
+        SLEEP[tv_id] = {"at": at, "task": asyncio.create_task(
+            sleep_then_off(tv_id, max(0.0, at - now)))}
+    save_sleep()  # forget whatever was dropped
 
 
 async def sleep_then_off(tv_id: str, seconds: float) -> None:
@@ -1489,6 +1517,7 @@ async def sleep_then_off(tv_id: str, seconds: float) -> None:
     finally:
         if SLEEP.get(tv_id, {}).get("task") is asyncio.current_task():
             del SLEEP[tv_id]
+            save_sleep()
 
 
 def set_sleep(tv, minutes) -> None:
@@ -1502,6 +1531,7 @@ def set_sleep(tv, minutes) -> None:
         SLEEP[tv.id] = {
             "at": time.time() + minutes * 60,
             "task": asyncio.create_task(sleep_then_off(tv.id, minutes * 60))}
+    save_sleep()
 
 
 async def handle_sleep(request):
@@ -2435,8 +2465,10 @@ MCP_TOOLS = [
                          "type": "integer", "minimum": 1, "maximum": 10}},
                      "required": ["brightness"]}},
     {"name": "sleep_timer",
-     "description": "Turn a TV off after some minutes (up to 720); 0 cancels. "
-                    "The Frame is left alone if it is showing art by then.",
+     "description": "Turn a TV off after any number of minutes, 1 to 720 "
+                    "(presets are 30/60/90, but custom lengths like 45 work); "
+                    "0 cancels. The Frame is left alone if it is showing art "
+                    "by then. Timers survive a bridge restart.",
      "inputSchema": {"type": "object",
                      "properties": {
                          "tv": {"type": "string",
@@ -2812,6 +2844,7 @@ def make_app() -> web.Application:
     app.router.add_post("/api/art/rotation", handle_rotation_post)
     app.router.add_post("/api/tvs/{id}/art/rotate-now", handle_rotate_now)
     async def start_rotation(app):
+        restore_sleep()
         # Keep a reference, or Python may discard the running task.
         ROTATION_JOB["loop"] = asyncio.create_task(rotation_loop(app))
         ROTATION_JOB["log_loop"] = asyncio.create_task(activity_loop(app))
